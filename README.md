@@ -29,10 +29,23 @@ See [PORTING_ROADMAP.md](PORTING_ROADMAP.md) for the full feature roadmap (Base 
 - `patches/caduceus_v01/` — MN103/AM33 assembly (`caduceus_v01.s`), linker script (`layout.ld`), static-auditing builder (`build.py`), and native emulator test suite (`verify.py`)
 - `tools/make_penf_looks.py` — Generates `PENFMOD/LOOKS.BIN` (v4) from Caduceus's `standard-1.3.json` pack and validates it with both `ep7_looks_bin.py --check` and the MN103 emulator
 - `tools/build_safety_probe.py` — Builds Stage 2 stock restore and Stage 3 harmless OSD `"Firmware"` → `"FIRMWARE"` probe packages
+- `tools/apply_patch.py`, `tools/make_patch_release.py` — Zero-dependency Python 3 sparse XOR patcher (builds verified `.pkg.bin` packages locally from official stock 3.1 without a compiler toolchain)
 - `tools/dis.sh`, `tools/penf_sections.py`, `tools/penf_xref.py` — PEN-F 3101 disassembly, section tail audit, and xref helpers
 - `PORTING_ROADMAP.md` — Verified PEN-F 3101 addresses, feature matrix, and hardware safety test sequence
 
 Ignored local-only directories (never committed): `stock_firmware/`, `analysis/`, `generated/`, `reference/`, `toolchains/`.
+
+---
+
+## Quick Local Build via Release Patcher (No Toolchain Required)
+
+If you don't want to compile the MN103 assembly from scratch, download **`caduceus-penf-v0.1-alpha-patcher.zip`** from the [Releases](https://github.com/Jezzman12/caduceus-penf/releases) page, unzip it, and apply the sparse XOR patch to your own copy of official PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`):
+
+```bash
+python3 apply_patch.py /path/to/OLY_E_122_3101_0000_0000.BIN
+```
+
+This verifies the stock firmware SHA-256 and outputs SHA-256-verified SD card folders under `./caduceus_penf_output/` (`sd_card_install/`, `sd_card_main_only/`, and `sd_card_restore_stock/`).
 
 ---
 
