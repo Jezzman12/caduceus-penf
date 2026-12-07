@@ -1,0 +1,9 @@
+Caduceus for Olympus PEN-F
+Based on Caduceus for the Olympus PEN E-P7 by cakelesscoder (https://github.com/cakelesscoder/caduceus-ep7), licensed under Apache-2.0.
+
+This port also builds on public firmware research and tooling for Olympus PEN-F (build 3101) from:
+- fishcu/oly_fw_analysis (https://github.com/fishcu/oly_fw_analysis, GPL-3.0; used as reference/verification tooling only, not copied into Apache-2.0 patch sources)
+- Altsoph & mx3 (CHDK forum thread 2471, Olympus container format documentation)
+
+Not affiliated with OM Digital Solutions. "Olympus", "PEN", and "OM SYSTEM" are trademarks of their respective owners.
+No vendor firmware binaries are distributed in this repository.

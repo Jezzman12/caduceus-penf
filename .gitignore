@@ -1,0 +1,12 @@
+# Never commit OM Digital Solutions / Olympus firmware, decoded images, or flashable packages
+stock_firmware/
+analysis/
+generated/
+reference/
+toolchains/
+*.pkg.bin
+E122*.BIN
+OLY_*.BIN
+__pycache__/
+*.pyc
+.DS_Store
