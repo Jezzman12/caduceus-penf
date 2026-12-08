@@ -17,7 +17,7 @@
 
 | Feature | How it works | Verification |
 |---|---|---|
-| **SD `LOOKS.BIN` v4 Loader** | Post-boot only: on the **first shutter half-press** after power-on (once all 8 firmware sections are loaded), reads `C:\PENFMOD\LOOKS.BIN` using Caduceus's shared **v4 format** (`EP7B`). Without the file—or on any invalid/corrupt header—behavior falls back cleanly to stock. | Static audit + MN103 emulator (`penf-mn103`) |
+| **SD `LOOKS.BIN` v4 Loader** | Post-boot only: on the **first shutter half-press** after power-on once all 8 firmware sections are loaded, caller is verified as `HLS_EVENT` (`get_tid`), and an SD medium reports `MOUNT OK` (`0xF000`), reads `C:\PENFMOD\LOOKS.BIN` using Caduceus's shared **v4 format** (`EP7B`) into a Class-0 uncached heap block (published via a 2-byte `.bss` handle at `0xa1c58406`, **zero writes to firmware image RAM**). Without the file—or on any invalid/corrupt header—behavior falls back cleanly to stock. | Static store audit + read-only image MN103 emulator (`penf-mn103`) |
 | **Per-Profile 3×3 Colour Mix** | Hooks the hardware 3×3 matrix builder (`0x604f4649`) in COLOR mode (`key == 11`) to apply each look's 3×3 colour matrix for **COLOR 1–3** via the camera's own `0x604f41b9` matmul and `0x604f4418` packer (preserving row sums = `128`, keeping greys neutral). | Static audit + MN103 emulator (`penf-mn103`) |
 
 See [PORTING_ROADMAP.md](PORTING_ROADMAP.md) for the full feature roadmap (Base Curve, Grain/Bloom/Halation, XPan 65:24 / 21:9, and Custom Video Log) and verified PEN-F 3101 landmarks.
@@ -39,7 +39,7 @@ Ignored local-only directories (never committed): `stock_firmware/`, `analysis/`
 
 ## Quick Local Build via Release Patcher (No Toolchain Required)
 
-If you don't want to compile the MN103 assembly from scratch, download **`caduceus-penf-v0.1-alpha-patcher.zip`** from the [Releases](https://github.com/Jezzman12/caduceus-penf/releases) page, unzip it, and apply the sparse XOR patch to your own copy of official PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`):
+If you don't want to compile the MN103 assembly from scratch, download **`caduceus-penf-v0.2-alpha-patcher.zip`** from the [Releases](https://github.com/Jezzman12/caduceus-penf/releases) page, unzip it, and apply the sparse XOR patch to your own copy of official PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`):
 
 ```bash
 python3 apply_patch.py /path/to/OLY_E_122_3101_0000_0000.BIN

@@ -31,19 +31,27 @@ BUILD_JSON_PATH = OUT_DIR / "build.json"
 APPLY_SCRIPT = ROOT / "tools/apply_patch.py"
 
 MAGIC = b"CPFP01\x00\x00"
-RELEASE_TAG = "v0.1-alpha"
+RELEASE_TAG = "v0.2-alpha"
 ZIP_NAME = f"caduceus-penf-{RELEASE_TAG}-patcher.zip"
 
-README_PATCHER = """Caduceus for Olympus PEN-F (v0.1-alpha) — Local Firmware Patcher
+README_PATCHER = """Caduceus for Olympus PEN-F (v0.2-alpha) — Local Firmware Patcher
 =================================================================
 
 WARNING:
-  - Experimental pre-release: MN103 emulator-verified ONLY, NOT yet tested on
-    physical Olympus PEN-F hardware. Use at your own risk.
+  - Experimental pre-release: MN103 emulator-verified ONLY (with all firmware
+    image sections mapped read-only), NOT yet tested on physical Olympus PEN-F
+    hardware. Use at your own risk.
   - Target: Olympus PEN-F firmware 3.1 (build 3101) ONLY.
   - This archive contains NO OM Digital Solutions / Olympus firmware binaries.
     It applies a sparse XOR patch locally to your own copy of official PEN-F 3.1
     firmware (OLY_E_122_3101_0000_0000.BIN).
+
+What's fixed in v0.2-alpha:
+  - ZERO runtime writes to flash-loaded firmware image RAM (state handle moved to
+    boot-zeroed uncached .bss at 0xa1c58406; parsed matrices stored in a kept
+    Class-0 uncached heap block inside [0xa1221fc0, 0xa122a540)).
+  - Added full HLS_EVENT task-ID verification (native stock_get_tid vs
+    OlyHfwEventManager+172) and SD MOUNT OK (0xF000) gate before calling fopen.
 
 Requirements:
   - Python 3.8+ (no extra packages, no compiler toolchain required)

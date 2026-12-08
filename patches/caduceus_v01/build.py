@@ -42,12 +42,12 @@ SECTION_RULES = [
     (".mix_hook",       0x604F4649, 0x604F464E, "hook", "cdcffdb00c"),
     (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code", None),
     (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code", None),
-    (".cad_code",       0x6115B020, 0x6115B700, "ff_code", None),
-    (".cad_state",      0x6115B700, 0x6115B800, "ff_data", None),
+    (".cad_code",       0x6115B020, 0x6115B800, "ff_code", None),
 ]
 
 FORBIDDEN_MNEMONICS = re.compile(r"\b(mul|mulu|div|divu|setlb|udf\w*|udfu\w*|break)\b", re.IGNORECASE)
-CACHED_STORE_ADDR = re.compile(r"\(0x6[01][0-9a-fA-F]{6}\)\s*$")
+ABS_STORE_ADDR = re.compile(r"\(0x([0-9a-fA-F]+)\)\s*$")
+ALLOWED_ABS_STORES = {0xA1C58406}  # boot-zeroed uncached .bss state handle (u16)
 
 
 def sha256(b: bytes) -> str:
@@ -96,10 +96,15 @@ def audit_code_section(name: str, vma: int, raw: bytes, asm_dir: Path) -> None:
         insn = m.group(3).strip()
         assert "fb" not in [hb.lower() for hb in hex_bytes], f"Forbidden 0xfb prefix in {name} @ 0x{addr:08x}: {line}"
         assert not FORBIDDEN_MNEMONICS.search(insn), f"Forbidden mnemonic in {name} @ 0x{addr:08x}: {insn}"
-        # Check no absolute store into cached 0x60.../0x61...
+        # Strict store audit: forbid ANY absolute store except allowlisted .bss handle (0xa1c58406)
         if insn.startswith("mov") and "," in insn:
             rhs = insn.split(",")[-1].strip()
-            assert not CACHED_STORE_ADDR.search(rhs), f"Forbidden cached store in {name} @ 0x{addr:08x}: {insn}"
+            sm = ABS_STORE_ADDR.search(rhs)
+            if sm:
+                target_addr = int(sm.group(1), 16)
+                assert target_addr in ALLOWED_ABS_STORES, (
+                    f"Forbidden abs store to 0x{target_addr:08x} in {name} @ 0x{addr:08x}: {insn}"
+                )
 
 
 def main() -> None:

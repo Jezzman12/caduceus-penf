@@ -1,13 +1,26 @@
-/* Caduceus for Olympus PEN-F (v0.1): SD LOOKS.BIN v4 loader + 3x3 Colour Mix
+/* Caduceus for Olympus PEN-F (v0.2): SD LOOKS.BIN v4 loader + 3x3 Colour Mix
  * Based on Caduceus for the Olympus PEN E-P7 by cakelesscoder (Apache-2.0).
  * Target: Olympus PEN-F 3.1 build 3101 (layered cleanly on top of PEN-F HSL).
  *
- * Safety invariants:
+ * Hard safety invariants (v0.2 — matches camera-proven E-P7 SD loader v3):
+ * - ZERO runtime writes into flash-loaded firmware image RAM (0x60021020..0x6115b800
+ *   or uncached alias 0xa0021020..0xa115b800). All image sections stay read-only.
  * - No mul/div/setlb/0xfb instructions.
- * - No writes into cached .text (0x60...); runtime state uses uncached 0xa115b700+.
- * - Boot-safe: Section 2 & Section 3 trampolines check (0xa1c58404) == 0xFF before
- *   ever branching into Section 8 (0x6115b020+).
- * - Zero-card / bad-file / non-COLOR miss path replays exact stock instructions.
+ * - Boot-safe: Section 2 & Section 3 trampolines check (sec_loaded_mask) == 0xFF
+ *   before ever branching into Section 8 (0x6115b020+).
+ * - Full SD load gate: all 8 sections loaded + caller is HLS_EVENT task (verified
+ *   via stock_get_tid against OlyHfwEventManager+172) + a medium reports MOUNT OK
+ *   (0xF000) before latching or calling malloc/fopen.
+ * - State handle (u16 at bss_state_handle = 0xa1c58406, boot-zeroed uncached .bss):
+ *     0x0000        = not attempted this power-on
+ *     0xFFFF        = attempted, no active LOOKS.BIN (fall back to stock)
+ *     0x0001..0x8501 = loaded; heap block P = pool0_base + (h - 1)
+ * - Kept Class-0 uncached heap block layout (128 B requested, 192 B stride):
+ *     +0..+3   u32 magic 0x31564443 ('CDV1')
+ *     +4       u8  valid_mask (bits 0..2 = COLOR 1..3)
+ *     +5       u8  loaded_count (1..3)
+ *     +16..+75 3 x 20 B Q8 3x3 matrices (9 x s16 + 2 B pad each)
+ *     +80..+127 scratch space used only during fread of extension records
  */
 
 /* --- Hook 1: appevent_get (Sec 2, 0x602ed5fb) ---
@@ -30,10 +43,10 @@
 sd_trampoline:
     cmp 0x02000100,d0
     bne sd_tramp_stock
-    movbu (0xa1c58404),d1
+    movbu (sec_loaded_mask),d1
     cmp 0xff,d1
     bne sd_tramp_stock
-    movbu (state_uncached),d1
+    movhu (bss_state_handle),d1
     cmp 0,d1
     bne sd_tramp_stock
     call sd_load_looks,[d2,d3,a2,a3],32
@@ -50,45 +63,89 @@ sd_tramp_stock:
 mix_trampoline:
     cmp 11,d3
     bne mix_tramp_stock
-    movbu (0xa1c58404),d0
+    movbu (sec_loaded_mask),d0
     cmp 0xff,d0
     bne mix_tramp_stock
-    movbu (state_uncached + 1),d0
-    cmp 0,d0
-    beq mix_tramp_stock
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool0_max_off,d0
+    bhi mix_tramp_stock
     jmp mix_apply
 mix_tramp_stock:
     call stock_matrix_pack,[d2,a2,a3],12
     jmp mix_hook_resume
 
-/* --- Sec 8 Main Code (0x6115b020..0x6115b6ff) --- */
+/* --- Sec 8 Main Code (0x6115b020..0x6115b7ff, read-only) --- */
 .section .cad_code,"ax"
 .global sd_load_looks, mix_apply
 
 /* sd_load_looks: called with CALL [d2,d3,a2,a3],32
- * Reads C:\PENFMOD\LOOKS.BIN (Caduceus v4 format), validates header and
- * extension matrix records for COLOR1..COLOR3, and populates state_uncached.
  * Local stack slots (32-byte frame -> sp+4..sp+31 usable; sp+0..3 outgoing):
- *   (4,sp)  = malloc scratch buffer ptr (128 B)
+ *   (4,sp)  = malloc buffer ptr (128 B Class-0 uncached heap block)
  *   (8,sp)  = FILE* handle
  *   (12,sp) = count k = min(n, 3)
  *   (16,sp) = valid_mask accumulator
+ *   (20,sp) = u16 local_tid (filled by stock_get_tid)
  */
 sd_load_looks:
-    /* Set latch immediately so we never retry until next power-on */
-    mov 1,d0
-    movbu d0,(state_uncached)
-    movbu d0,(state_uncached + 3)       /* status = 1 (attempted / no file) */
+    /* Gate 1: OlyHfwEventManager must exist and hold a valid HLS_EVENT tid (1..0x7fff) */
+    mov (event_mgr_ptr),a2
+    cmp 0,a2
+    beq sd_ret
+    movhu (172,a2),d2
+    cmp 0,d2
+    beq sd_ret
+    cmp 0x7fff,d2
+    bhi sd_ret
+
+    /* Gate 2: caller must be the HLS_EVENT task itself */
+    mov sp,a0
+    add 20,a0
+    call stock_get_tid,[a2],4
+    cmp 0,d0
+    bne sd_ret
+    movhu (20,sp),d0
+    cmp d2,d0
+    bne sd_ret
+
+    /* Gate 3: at least one medium must report MOUNT OK (0xF000) */
+    mov 0xf000,d1
+    mov (media_stat_0),d0
+    cmp d1,d0
+    beq sd_mounted
+    mov (media_stat_1),d0
+    cmp d1,d0
+    beq sd_mounted
+    mov (media_stat_2),d0
+    cmp d1,d0
+    beq sd_mounted
+    mov (media_stat_3),d0
+    cmp d1,d0
+    bne sd_ret
+
+sd_mounted:
+    /* Latch attempted = 0xFFFF in boot-zeroed uncached .bss (never retry this power cycle) */
+    mov 0xffff,d0
+    movhu d0,(bss_state_handle)
     clr d0
     mov d0,(4,sp)
     mov d0,(8,sp)
 
-    /* Allocate 128-byte scratch buffer via kernel malloc */
+    /* Allocate 128-byte Class-0 uncached heap block */
     mov 128,d0
     call stock_malloc,[],4
     cmp 0,a0
     beq sd_ret
     mov a0,(4,sp)
+
+    /* Verify block lies wholly inside Class-0 uncached pool and is 4-byte aligned */
+    mov a0,d0
+    mov pool0_base,d1
+    sub d1,d0
+    cmp pool0_max_off,d0
+    bhi sd_free_ret
+    btst 3,d0
+    bne sd_free_ret
 
     /* fopen("C:\\PENFMOD\\LOOKS.BIN", "r") */
     mov str_looks_path,a0
@@ -97,10 +154,6 @@ sd_load_looks:
     cmp 0,a0
     beq sd_free_ret
     mov a0,(8,sp)
-
-    /* status = 2 (opened, validating header) */
-    mov 2,d0
-    movbu d0,(state_uncached + 3)
 
     /* fread(buf, 1, 64, fh) */
     mov (4,sp),a0
@@ -158,10 +211,11 @@ sd_load_looks:
 sd_k_ok:
     mov d2,(12,sp)
 
-    /* Read k * 16 bytes into buf: size = 1, count = k << 4 */
+    /* Read k * 16 bytes (<= 48 B) into buf + 80 (disjoint from header/matrices at +0..+75) */
     mov d2,d1
     asl 4,d1
     mov (4,sp),a0
+    add 80,a0
     mov 1,d0
     mov (8,sp),a1
     call stock_fread,[d2,d3,a2,a3],24
@@ -176,11 +230,13 @@ sd_k_ok:
     clr d0
     mov d0,(8,sp)
 
-    /* Parse k extension records (16 B each) at buf into state_uncached + 0x10 */
+    /* Parse k extension records (16 B each) at buf+80 into buf+16 (20 B stride) */
     clr d0
     mov d0,(16,sp)                      /* valid_mask = 0 */
-    mov (4,sp),a2                       /* src = &ext[p] */
-    mov state_uncached + 0x10,a3        /* dst = &mat[p][0] */
+    mov (4,sp),a2
+    add 80,a2                           /* src = buf + 80 */
+    mov (4,sp),a3
+    add 16,a3                           /* dst = buf + 16 */
     clr d2                              /* p = 0 */
 sd_slot_loop:
     mov (12,sp),d0
@@ -263,12 +319,26 @@ sd_slot_next:
     bra sd_slot_loop
 
 sd_parse_done:
+    /* If no look has a non-neutral matrix, free the heap block and leave handle=0xFFFF */
     mov (16,sp),d0
-    movbu d0,(state_uncached + 1)       /* valid_mask */
+    cmp 0,d0
+    beq sd_free_ret
+
+    /* Populate block header at buf+0..+5; write magic 'CDV1' before publishing handle */
+    mov (4,sp),a2
+    movbu d0,(4,a2)                     /* valid_mask */
     mov (12,sp),d0
-    movbu d0,(state_uncached + 2)       /* loaded_count */
-    mov 3,d0
-    movbu d0,(state_uncached + 3)       /* status = 3 (OK) */
+    movbu d0,(5,a2)                     /* loaded_count */
+    mov 0x31564443,d0                   /* 'CDV1' */
+    mov d0,(a2)
+
+    /* Publish handle h = (buf - pool0_base) + 1 into uncached .bss (keep buf allocated) */
+    mov a2,d0
+    mov pool0_base,d1
+    sub d1,d0
+    add 1,d0
+    movhu d0,(bss_state_handle)
+    bra sd_ret
 
 sd_close_ret:
     mov (8,sp),a0
@@ -277,6 +347,8 @@ sd_close_ret:
     call stock_fclose,[d2,a2,a3],16
 sd_free_ret:
     mov (4,sp),a0
+    cmp 0,a0
+    beq sd_ret
     call stock_free,[],4
 sd_ret:
     ret [d2,d3,a2,a3],32
@@ -307,23 +379,38 @@ mix_apply:
     add -1,d0                           /* idx = prof - 1 (0..2) */
     cmp 3,d0
     bcc mix_miss
+    mov d0,a2                           /* save idx (0..2) in a2 */
+
+    /* Resolve & validate uncached heap block pointer P = pool0_base + (h - 1) */
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool0_max_off,d0
+    bhi mix_miss
+    btst 3,d0
+    bne mix_miss
+    mov pool0_base,a3
+    add d0,a3                           /* a3 = P (uncached Class-0 heap block) */
+    mov (a3),d0
+    cmp 0x31564443,d0                   /* verify 'CDV1' magic */
+    bne mix_miss
 
     /* Check valid_mask bit idx */
-    mov d0,a1                           /* save idx in a1 */
+    mov a2,d0
     mov 1,d1
     asl d0,d1
-    movbu (state_uncached + 1),d0
+    movbu (4,a3),d0
     and d1,d0
     beq mix_miss
 
-    /* Compute mat_ptr = state_uncached + 0x10 + idx * 20 (no mul!) */
-    mov a1,d0                           /* idx */
+    /* Compute mat_ptr = P + 16 + idx * 20 (no mul!) */
+    mov a2,d0                           /* idx */
     mov d0,d1
     asl 4,d0                            /* idx * 16 */
     asl 2,d1                            /* idx * 4 */
     add d1,d0                           /* idx * 20 */
-    mov state_uncached + 0x10,a1
-    add d0,a1                           /* a1 = B_Q8 matrix ptr */
+    add 16,d0                           /* + 16 */
+    mov a3,a1
+    add d0,a1                           /* a1 = B_Q8 matrix ptr in uncached heap */
 
     /* Call stock 3x3 matmul: 0x604f41b9(a0=dst, d0=A_Q7, a1=B_Q8) */
     mov sp,a0
@@ -356,9 +443,3 @@ str_looks_path:
     .asciz "C:\\PENFMOD\\LOOKS.BIN"
 str_mode_r:
     .asciz "r"
-
-/* --- Runtime State Block in Sec 8 (0x6115b700, zero-initialized in flash,
- * accessed via uncached alias 0xa115b700) --- */
-.section .cad_state,"aw"
-.balign 4
-    .zero 80

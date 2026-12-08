@@ -98,19 +98,20 @@ def main() -> None:
     errs = ep7_mod.check_file(blob)
     assert not errs, f"ep7_looks_bin check_file failed: {errs}"
 
-    # 2. Verify with our PEN-F v0.1 firmware in MN103 emulator
+    # 2. Verify with our PEN-F v0.2 firmware in MN103 emulator (read-only image)
     sys.path.insert(0, str(ROOT / "patches/caduceus_v01"))
     import verify as penf_verify  # type: ignore
 
     patched = penf_verify.PATCHED_MAIN_PATH.read_bytes()
     out_emu = penf_verify.run_sd_with_file(patched, blob)
-    st = out_emu["state"]
-    assert st[0] == 1 and st[3] == 3, f"Emulator load failed: status={st[3]}"
+    pbuf = out_emu["pool_buf"]
+    handle = out_emu["handle"]
+    assert 1 <= handle <= 0x8501 and pbuf[0:4] == b"CDV1", f"Emulator load failed: handle={handle:#x}"
     print(f"Generated {args.out} ({len(blob)} B): looks={look_names}")
     print(f"  ep7_looks_bin --check: OK")
-    print(f"  MN103 firmware load:   OK (valid_mask=0b{st[1]:03b}, count={st[2]}, status={st[3]})")
+    print(f"  MN103 firmware load:   OK (handle=0x{handle:04x}, valid_mask=0b{pbuf[4]:03b}, count={pbuf[5]})")
     for idx, name in enumerate(look_names[:3]):
-        mat = struct.unpack_from("<9h", st, 0x10 + idx * 20)
+        mat = struct.unpack_from("<9h", pbuf, 16 + idx * 20)
         print(f"  COLOR {idx+1} ({name}): Q8 matrix = {mat}")
 
 
