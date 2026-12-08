@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Build Caduceus PEN-F v0.1 (build 3101) layered on top of PEN-F HSL (alpha-20261017).
+"""Build Caduceus PEN-F v0.3-alpha (build 3101) layered on top of PEN-F HSL (alpha-20261017).
 
-Assembles patches/caduceus_v01/caduceus_v01.s, verifies strict safety invariants
-(expect bytes, free FF space, no forbidden opcodes/0xfb, no cached stores),
-and emits .pkg.bin packages + restore_stock_main_osd.pkg.bin under generated/caduceus_v01/.
+Assembles patches/caduceus_v01/caduceus_v01.s, redirects all 14 WB getter call sites
+in Sec 3 to wb_get, verifies strict safety invariants (exact displaced bytes, free FF
+tails, no forbidden opcodes/0xfb, zero runtime writes to firmware image RAM), and emits
+.pkg.bin packages + restore_stock_main_osd.pkg.bin under generated/caduceus_v01/.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -38,11 +40,32 @@ OUT_DIR = ROOT / "generated/caduceus_v01"
 
 SECTION_RULES = [
     # (section_name, vma, max_end_exclusive, mode, expect_hex_or_None)
-    (".sd_hook",        0x602ED5FB, 0x602ED600, "hook", "cd09060004"),
-    (".mix_hook",       0x604F4649, 0x604F464E, "hook", "cdcffdb00c"),
-    (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code", None),
-    (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code", None),
-    (".cad_code",       0x6115B020, 0x6115B800, "ff_code", None),
+    (".sd_hook",        0x602ED5FB, 0x602ED600, "hook",      "cd09060004"),
+    (".mix_hook",       0x604F4649, 0x604F464E, "hook",      "cdcffdb00c"),
+    (".curve_hook",     0x604F609D, 0x604F60A2, "hook",      "cd7afaf01c"),
+    (".split_hook",     0x604F62D7, 0x604F62DC, "hook",      "cda4fc7018"),
+    (".wl_hook",        0x604C58A0, 0x604C58A7, "hook",      "a50cc605cc8f04"),
+    (".csel_hook",      0x604FB880, 0x604FB887, "hook",      "a00cc905cc9400"),
+    (".c11_jtbl",       0x606280AC, 0x606280B0, "hook_data", "a8a54e60"),
+    (".sec1_tramps",    0x601CAFB8, 0x601CB000, "ff_code",   None),
+    (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code",   None),
+    (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code",   None),
+    (".sec4_tramps",    0x60A4FFB4, 0x60A50000, "ff_code",   None),
+    (".sec5_tramps",    0x60FDC7A4, 0x60FDC800, "ff_code",   None),
+    (".wb_stub",        0x610F1E58, 0x610F2000, "ff_code",   None),
+    (".cad_code",       0x6115B020, 0x6115B800, "ff_code",   None),
+]
+
+WB_STUB_VMA = 0x610F1E58
+STOCK_PROP_GET_VMA = 0x600750EE
+WB_SITES = [
+    0x6054F1E6, 0x6054F200,
+    0x6054F343, 0x6054F358,
+    0x6054F3D5, 0x6054F3EB,
+    0x6054F4C3, 0x6054F4DB,
+    0x6054F52F, 0x6054F548,
+    0x60557425, 0x6055743A,
+    0x60567DD4, 0x60567DEC,
 ]
 
 FORBIDDEN_MNEMONICS = re.compile(r"\b(mul|mulu|div|divu|setlb|udf\w*|udfu\w*|break)\b", re.IGNORECASE)
@@ -55,7 +78,6 @@ def sha256(b: bytes) -> str:
 
 
 def audit_code_section(name: str, vma: int, raw: bytes, asm_dir: Path) -> None:
-    # Disassemble raw bytes at exact VMA and inspect every instruction
     bin_path = asm_dir / f"{name.lstrip('.')}.bytes"
     res = subprocess.run(
         [
@@ -72,17 +94,13 @@ def audit_code_section(name: str, vma: int, raw: bytes, asm_dir: Path) -> None:
         text=True,
         check=True,
     )
-    # Note: .cad_code ends with ASCII strings ("C:\PENFMOD\LOOKS.BIN", "r")
-    # Locate str_looks_path / str_mode_r tail inside .cad_code so we only check instructions up to strings
+    # Trim data tables at the tail of .wb_stub (which includes .cad_tables)
     code_end_off = len(raw)
-    if name == ".cad_code":
-        idx = raw.find(b"C:\\PENFMOD\\LOOKS.BIN\x00")
-        assert idx != -1, "Missing str_looks_path in .cad_code"
-        # Trim back past any .balign 4 zero padding right before the string
+    if name == ".wb_stub":
+        marker = bytes.fromhex("88f26260")  # 0x6062f288 (first word of curve_rows)
+        idx = raw.find(marker)
+        assert idx != -1, "Missing curve_rows marker in .wb_stub"
         code_end_off = idx
-        while code_end_off > 0 and raw[code_end_off - 1] == 0:
-            # Check if previous instruction ended cleanly; keep simple by inspecting disasm lines below str_vma
-            break
     str_vma_limit = vma + code_end_off
 
     for line in res.stdout.splitlines():
@@ -94,9 +112,8 @@ def audit_code_section(name: str, vma: int, raw: bytes, asm_dir: Path) -> None:
             continue
         hex_bytes = m.group(2).split()
         insn = m.group(3).strip()
-        assert "fb" not in [hb.lower() for hb in hex_bytes], f"Forbidden 0xfb prefix in {name} @ 0x{addr:08x}: {line}"
+        assert hex_bytes[0].lower() != "fb", f"Forbidden 0xfb prefix in {name} @ 0x{addr:08x}: {line}"
         assert not FORBIDDEN_MNEMONICS.search(insn), f"Forbidden mnemonic in {name} @ 0x{addr:08x}: {insn}"
-        # Strict store audit: forbid ANY absolute store except allowlisted .bss handle (0xa1c58406)
         if insn.startswith("mov") and "," in insn:
             rhs = insn.split(",")[-1].strip()
             sm = ABS_STORE_ADDR.search(rhs)
@@ -154,7 +171,7 @@ def main() -> None:
         cur_hsl = bytes(main_buf[off : off + size])
         cur_stock = stock_main[off : off + size]
 
-        if mode == "hook":
+        if mode in ("hook", "hook_data"):
             assert expect_hex is not None
             exp = bytes.fromhex(expect_hex)
             assert size == len(exp), f"Hook {name} size {size} != expected {len(exp)}"
@@ -177,20 +194,28 @@ def main() -> None:
             "sha256": sha256(sec_bytes),
         }
 
+    # Patch all 14 WB getter call sites (only rewrite rel32 bytes +1..+4 of `call 0x600750ee,[d2,d3],12`)
+    for site in WB_SITES:
+        off = site - BASE
+        cur = bytes(main_buf[off : off + 7])
+        exp_rel = (STOCK_PROP_GET_VMA - site) & 0xFFFFFFFF
+        exp_bytes = b"\xdd" + struct.pack("<I", exp_rel) + b"\xc0\x0c"
+        assert cur == exp_bytes, f"WB site 0x{site:08x} mismatch: {cur.hex()} != {exp_bytes.hex()}"
+        assert stock_main[off : off + 7] == exp_bytes, f"Stock WB site 0x{site:08x} mismatch"
+        new_rel = (WB_STUB_VMA - site) & 0xFFFFFFFF
+        main_buf[off + 1 : off + 5] = struct.pack("<I", new_rel)
+
     patched_main = bytes(main_buf)
     changed_vs_hsl = sum(1 for a, b in zip(orig_hsl_main, patched_main) if a != b)
     changed_vs_stock = sum(1 for a, b in zip(stock_main, patched_main) if a != b)
 
-    # Write decoded patched main for MN103 emulator
     decoded_main_path = OUT_DIR / "patched_main.decoded.bin"
     decoded_main_path.write_bytes(patched_main)
 
-    # Seal packages
     patched_main_blk = oly_container.replace_payload(hsl_blocks[0], patched_main)
     pkg_main_osd = oly_container.reconstruct([patched_main_blk, hsl_blocks[1]])
     pkg_main_only = oly_container.reconstruct([patched_main_blk])
 
-    # Strict container round-trip checks
     for label, pkg, expect_blocks in [
         ("main_osd", pkg_main_osd, [patched_main, hsl_blocks[1].payload]),
         ("main_only", pkg_main_only, [patched_main]),
@@ -214,12 +239,14 @@ def main() -> None:
     summary = {
         "target": "Olympus PEN-F 3.1 build 3101",
         "base": "oly_fw_analysis alpha-20261017 (HSL)",
+        "version": "v0.3-alpha",
         "stock_sha256": EXPECT_STOCK_SHA256,
         "hsl_pkg_sha256": EXPECT_HSL_PKG_SHA256,
         "patched_main_sha256": sha256(patched_main),
         "changed_bytes_vs_hsl": changed_vs_hsl,
         "changed_bytes_vs_stock": changed_vs_stock,
         "total_section_bytes": total_section_bytes,
+        "wb_sites_patched": len(WB_SITES),
         "sections": sections_meta,
         "packages": {
             p_main_osd.name: {"bytes": len(pkg_main_osd), "sha256": sha256(pkg_main_osd)},

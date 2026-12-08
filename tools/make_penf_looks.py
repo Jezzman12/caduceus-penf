@@ -27,6 +27,16 @@ EP7_LOOKS_TOOL = ROOT / "reference/caduceus-ep7/tools/ep7_looks_bin.py"
 DEFAULT_OUT = ROOT / "generated/caduceus_v01/card/PENFMOD/LOOKS.BIN"
 
 CURVES = ("standard", "auto", "pale", "light", "pop", "flat", "log")
+GRAIN_MAP = {None: 0, "off": 0, "fine": 1, "film": 2, "heavy": 3, "strong": 3}
+EFF_MAP = {"bloom": 1, "halation": 2, "clarity": 3}
+TINT_MAP = {None: 0, "none": 0, "red": 1, "amber": 2, "warm": 3, "cool": 4}
+
+
+def pack_split(color: int, strength: int) -> int:
+    if not strength:
+        return 0
+    assert 0 <= color <= 11 and -5 <= strength <= 5
+    return ((strength & 0xF) << 4) | (color & 0xF)
 
 
 def load_ep7_looks_mod():
@@ -55,11 +65,26 @@ def build_v4_from_pack(look_names: list[str], out_path: Path) -> bytes:
             raise SystemExit(f"Unknown look {name!r}. Available: {avail}")
         item = by_name[name]
         rec = bytearray(64)
-        # Canonical v3 class=0 (colour), slot_mask=1 (COLOR), name at +48..+63
+        # Canonical v3 (+24 grain, +25..27 wb, +28..29 effect, +45 class, +46 mask, +47 tint, +48..59 name, +61..62 split)
+        rec[24] = GRAIN_MAP[item.get("grain")]
+        wb = item.get("wb")
+        if isinstance(wb, dict):
+            rec[25] = 1
+            rec[26] = int(wb.get("a_b", 0)) & 0xFF
+            rec[27] = int(wb.get("g_m", 0)) & 0xFF
+        eff = item.get("effect")
+        if isinstance(eff, dict):
+            rec[28] = EFF_MAP[eff["type"]]
+            rec[29] = int(eff.get("strength", 0)) & 0xFF
+            rec[47] = TINT_MAP[eff.get("tint")]
         rec[45] = 0
         rec[46] = 1
-        ascii_name = name.encode("ascii")[:15]
+        ascii_name = name.encode("ascii")[:12]
         rec[48 : 48 + len(ascii_name)] = ascii_name
+        sp = item.get("split")
+        if isinstance(sp, dict):
+            rec[61] = pack_split(int(sp.get("sh_color", 0)), int(sp.get("sh", 0)))
+            rec[62] = pack_split(int(sp.get("hl_color", 0)), int(sp.get("hl", 0)))
         v3_recs.extend(rec)
 
         ext = bytearray(16)
@@ -98,7 +123,7 @@ def main() -> None:
     errs = ep7_mod.check_file(blob)
     assert not errs, f"ep7_looks_bin check_file failed: {errs}"
 
-    # 2. Verify with our PEN-F v0.2 firmware in MN103 emulator (read-only image)
+    # 2. Verify with our PEN-F v0.3-alpha firmware in MN103 emulator (read-only image)
     sys.path.insert(0, str(ROOT / "patches/caduceus_v01"))
     import verify as penf_verify  # type: ignore
 
@@ -106,13 +131,17 @@ def main() -> None:
     out_emu = penf_verify.run_sd_with_file(patched, blob)
     pbuf = out_emu["pool_buf"]
     handle = out_emu["handle"]
-    assert 1 <= handle <= 0x8501 and pbuf[0:4] == b"CDV1", f"Emulator load failed: handle={handle:#x}"
+    assert 1 <= handle <= 0xA941 and pbuf[0:4] == b"CDV2", f"Emulator load failed: handle={handle:#x}"
     print(f"Generated {args.out} ({len(blob)} B): looks={look_names}")
     print(f"  ep7_looks_bin --check: OK")
-    print(f"  MN103 firmware load:   OK (handle=0x{handle:04x}, valid_mask=0b{pbuf[4]:03b}, count={pbuf[5]})")
+    print(f"  MN103 firmware load:   OK (handle=0x{handle:04x}, valid_mask=0x{pbuf[4]:02x}, count={pbuf[5]})")
     for idx, name in enumerate(look_names[:3]):
-        mat = struct.unpack_from("<9h", pbuf, 16 + idx * 20)
-        print(f"  COLOR {idx+1} ({name}): Q8 matrix = {mat}")
+        off = 16 + idx * 48
+        flags = pbuf[off]
+        curve_id, wb_ab, wb_gm = pbuf[off + 1], struct.unpack_from("b", pbuf, off + 2)[0], struct.unpack_from("b", pbuf, off + 3)[0]
+        sh, hl, grain, eff, estr, tint = pbuf[off + 4], pbuf[off + 5], pbuf[off + 6], pbuf[off + 7], pbuf[off + 8], pbuf[off + 9]
+        mat = struct.unpack_from("<9h", pbuf, off + 12)
+        print(f"  COLOR {idx+1} ({name}): flags=0x{flags:02x} curve={curve_id} wb=({wb_ab},{wb_gm}) split=(0x{sh:02x},0x{hl:02x}) grain={grain} c11=({eff},{estr},tint={tint}) mat={mat}")
 
 
 if __name__ == "__main__":

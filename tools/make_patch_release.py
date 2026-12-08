@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Create a copyright-clean sparse XOR patcher release archive for Caduceus PEN-F v0.1.
+"""Create a copyright-clean sparse XOR patcher release archive for Caduceus PEN-F v0.3-alpha.
 
 Reads locally built packages under generated/caduceus_v01/ and stock_firmware/,
 generates caduceus_penf_v01.xpatch (XOR masks only, zero raw vendor firmware bytes),
 round-trip verifies every generated package against exact SHA-256 checksums,
-and writes caduceus-penf-v0.1-alpha-patcher.zip (+ .sha256).
+and writes caduceus-penf-v0.3-alpha-patcher.zip (+ .sha256).
 """
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ BUILD_JSON_PATH = OUT_DIR / "build.json"
 APPLY_SCRIPT = ROOT / "tools/apply_patch.py"
 
 MAGIC = b"CPFP01\x00\x00"
-RELEASE_TAG = "v0.2-alpha"
+RELEASE_TAG = "v0.3-alpha"
 ZIP_NAME = f"caduceus-penf-{RELEASE_TAG}-patcher.zip"
 
-README_PATCHER = """Caduceus for Olympus PEN-F (v0.2-alpha) — Local Firmware Patcher
+README_PATCHER = """Caduceus for Olympus PEN-F (v0.3-alpha) — Local Firmware Patcher
 =================================================================
 
 WARNING:
@@ -46,12 +46,17 @@ WARNING:
     It applies a sparse XOR patch locally to your own copy of official PEN-F 3.1
     firmware (OLY_E_122_3101_0000_0000.BIN).
 
-What's fixed in v0.2-alpha:
-  - ZERO runtime writes to flash-loaded firmware image RAM (state handle moved to
-    boot-zeroed uncached .bss at 0xa1c58406; parsed matrices stored in a kept
-    Class-0 uncached heap block inside [0xa1221fc0, 0xa122a540)).
-  - Added full HLS_EVENT task-ID verification (native stock_get_tid vs
-    OlyHfwEventManager+172) and SD MOUNT OK (0xF000) gate before calling fopen.
+What's in v0.3-alpha (layered on camera-tested HSL 12-sector base):
+  - SD C:\\PENFMOD\\LOOKS.BIN v3/v4 loader (1024 B Class-1 uncached heap block,
+    state handle in boot-zeroed .bss at 0xa1c58406, zero writes to image RAM,
+    HLS_EVENT task-ID + SD MOUNT OK 0xF000 gates).
+  - Per-Profile 3x3 Colour Mix (Q7xQ8 hardware matmul, row sums = 128).
+  - Base Curve (7 hardware gamma rows: standard/auto/pale/light/pop/flat/log).
+  - Split Toning (12-colour Shadows & Highlights, 10-bit RGB gamma bend).
+  - Per-Profile WB Fine-Tune (A-B / G-M -7..+7 across 14 sites, off in CWB).
+  - Hardware Film Grain (single-pass combiner 32, strength 1..3) + Hardware
+    Bloom, Clarity & Tinted Halation (Soft Focus 0x80 + Combiner 11 weights).
+  - Note: Aspect Ratio XPan (65:24 & 21:9) is planned for v0.4-alpha.
 
 Requirements:
   - Python 3.8+ (no extra packages, no compiler toolchain required)
