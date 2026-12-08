@@ -1,5 +1,6 @@
-/* Linker layout for Caduceus PEN-F v0.3-alpha (build 3101, layered on PEN-F HSL)
- * Zero runtime writes to flash-loaded image RAM:
+/* Linker layout for Caduceus PEN-F v0.3.1-alpha (build 3101, layered on PEN-F HSL)
+ * Zero runtime writes to flash-loaded image RAM, AND strict boot section-order
+ * safety: EVERY trampoline called from Sec 2/3 resides inside Sec 1..3 FF gaps!
  * - State handle (u16) lives in boot-zeroed uncached .bss padding at 0xa1c58406.
  * - Full v3/v4 look table lives in a kept Class-1 uncached heap block (1024 B)
  *   inside [0xa15f1800, 0xa15fc540) returned by stock_malloc(1024).
@@ -14,16 +15,18 @@ SECTIONS {
     .csel_hook      0x604fb880 : { *(.csel_hook) }
     .c11_jtbl       0x606280ac : { *(.c11_jtbl) }
 
-    /* 2. Free FF tails across HSL-patched main */
-    .sec1_tramps    0x601cafb8 : { *(.sec1_tramps) }   /* Sec 1 tail: max 72 B */
-    .sd_trampoline  0x60427fb0 : { *(.sd_trampoline) } /* Sec 2 tail: max 80 B */
-    .mix_trampoline 0x6069b7bc : { *(.mix_trampoline) }/* Sec 3 tail: max 68 B */
-    .sec4_tramps    0x60a4ffb4 : { *(.sec4_tramps) }   /* Sec 4 tail: max 76 B */
-    .sec5_tramps    0x60fdc7a4 : { *(.sec5_tramps) }   /* Sec 5 tail: max 92 B */
-    .wb_stub        0x610f1e58 : { *(.wb_stub) *(.cad_tables) } /* Sec 6 tail: max 424 B */
+    /* 2. Free 0-xref FF gaps strictly inside Sec 1..3 (loaded BEFORE Sec 4..8!) */
+    .split_tramp    0x601caa08 : { *(.split_tramp) }   /* Sec 1 gap A: max 72 B */
+    .curve_tramp    0x601cafb8 : { *(.curve_tramp) }   /* Sec 1 tail:  max 72 B */
+    .wl_tramp       0x60427c34 : { *(.wl_tramp) }      /* Sec 2 gap A: max 60 B */
+    .wb_c11_tramp   0x60427e78 : { *(.wb_c11_tramp) }  /* Sec 2 gap B: max 88 B */
+    .sd_trampoline  0x60427fb0 : { *(.sd_trampoline) } /* Sec 2 tail:  max 80 B */
+    .csel_tramp     0x6069b270 : { *(.csel_tramp) }    /* Sec 3 gap A: max 64 B */
+    .mix_trampoline 0x6069b7bc : { *(.mix_trampoline) }/* Sec 3 tail:  max 68 B */
 
-    /* 3. Sec 8 FF tail (0x6115b018..0x6115b800, max 2016 B from 0x6115b020) */
-    .cad_code       0x6115b020 : { *(.cad_code) *(.cad_fx) }
+    /* 3. Sec 6 tail & Sec 8 tail (only entered when sec_loaded_mask == 0xff!) */
+    .wb_stub        0x610f1e58 : { *(.wb_stub) *(.cad_tables) } /* Sec 6 tail: max 424 B */
+    .cad_code       0x6115b020 : { *(.cad_code) *(.cad_fx) }    /* Sec 8 tail: max 2016 B */
 }
 
 /* Proven-writable, boot-zeroed uncached .bss state handle (u16) */

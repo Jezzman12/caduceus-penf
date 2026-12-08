@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Create a copyright-clean sparse XOR patcher release archive for Caduceus PEN-F v0.3-alpha.
+"""Create a copyright-clean sparse XOR patcher release archive for Caduceus PEN-F v0.3.1-alpha.
 
 Reads locally built packages under generated/caduceus_v01/ and stock_firmware/,
 generates caduceus_penf_v01.xpatch (XOR masks only, zero raw vendor firmware bytes),
 round-trip verifies every generated package against exact SHA-256 checksums,
-and writes caduceus-penf-v0.3-alpha-patcher.zip (+ .sha256).
+and writes caduceus-penf-v0.3.1-alpha-patcher.zip (+ .sha256).
 """
 from __future__ import annotations
 
@@ -31,10 +31,10 @@ BUILD_JSON_PATH = OUT_DIR / "build.json"
 APPLY_SCRIPT = ROOT / "tools/apply_patch.py"
 
 MAGIC = b"CPFP01\x00\x00"
-RELEASE_TAG = "v0.3-alpha"
+RELEASE_TAG = "v0.3.1-alpha"
 ZIP_NAME = f"caduceus-penf-{RELEASE_TAG}-patcher.zip"
 
-README_PATCHER = """Caduceus for Olympus PEN-F (v0.3-alpha) — Local Firmware Patcher
+README_PATCHER = """Caduceus for Olympus PEN-F (v0.3.1-alpha) — Local Firmware Patcher
 =================================================================
 
 WARNING:
@@ -46,7 +46,12 @@ WARNING:
     It applies a sparse XOR patch locally to your own copy of official PEN-F 3.1
     firmware (OLY_E_122_3101_0000_0000.BIN).
 
-What's in v0.3-alpha (layered on camera-tested HSL 12-sector base):
+What's in v0.3.1-alpha (boot section-order hotfix + full hardware film suite):
+  - Boot Section-Order Fix: ALL 8 Sec 2/3 trampolines (including wb_trampoline
+    for all 14 WB sites, c11_trampoline, split_trampoline, wl_trampoline, and
+    csel_trampoline) now live strictly inside verified 0-xref Sec 1..3 FF gaps
+    with `(0xa1c58404) == 0xff` boot guard (verified across all 9 entry points
+    with Sec 4/5/6/8 UNMAPPED in the MN103 emulator).
   - SD C:\\PENFMOD\\LOOKS.BIN v3/v4 loader (1024 B Class-1 uncached heap block,
     state handle in boot-zeroed .bss at 0xa1c58406, zero writes to image RAM,
     HLS_EVENT task-ID + SD MOUNT OK 0xF000 gates).

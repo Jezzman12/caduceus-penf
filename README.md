@@ -18,7 +18,7 @@
 | Feature | How it works | Verification |
 |---|---|---|
 | **HSL 12-Sector Editor (Base)** | 12-sector Hue/Saturation/Lightness (-7..+7) for **COLOR 1–3** (`oly_fw_analysis` `alpha-20261017` base layer). | Camera-verified (`fishcu`) + MN103 |
-| **SD `LOOKS.BIN` v3/v4 Loader** | Post-boot only: on the **first shutter half-press** after power-on once all 8 firmware sections are loaded, caller is verified as `HLS_EVENT` (`get_tid`), and an SD medium reports `MOUNT OK` (`0xF000`), parses `C:\PENFMOD\LOOKS.BIN` (v3/v4) into a 1024 B Class-1 uncached heap block (`.bss` handle `0xa1c58406`, **zero writes to firmware image RAM**). Missing/corrupt file falls back cleanly to stock. | Static store audit + 11 read-only MN103 suites |
+| **SD `LOOKS.BIN` v3/v4 Loader** | Post-boot only: on the **first shutter half-press** after power-on once all 8 firmware sections are loaded, caller is verified as `HLS_EVENT` (`get_tid`), and an SD medium reports `MOUNT OK` (`0xF000`), parses `C:\PENFMOD\LOOKS.BIN` (v3/v4) into a 1024 B Class-1 uncached heap block (`.bss` handle `0xa1c58406`, **zero writes to firmware image RAM**). All Sec 2/3 trampolines reside strictly in Sec 1–3 FF gaps and guard `0xa1c58404 == 0xFF` before entering Sec 6/8. | Static + section-order audit + 12 read-only MN103 suites |
 | **Per-Profile 3×3 Colour Mix** | Hooks the hardware 3×3 matrix builder (`0x604f4649`) in COLOR mode (`key == 11`) for **COLOR 1–3** via `0x604f41b9` matmul and `0x604f4418` packer (preserving row sums = `128`). | Static audit + MN103 emulator |
 | **Base Curve** | Hooks gamma selection (`0x604f609d`) for **COLOR 1–3** across 7 hardware gamma rows (`standard`, `auto`, `pale`, `light`, `pop`, `flat`, `log`). | MN103 emulator (`Test 6`) |
 | **Split Toning** | Hooks gamma write (`0x604f62d7`) for **COLOR 1–3** with 12-colour Shadows & Highlights applied via monotonic 10-bit RGB curve bend matching OM-3 math bit-for-bit. | MN103 emulator (`Test 7`) |
@@ -44,7 +44,7 @@ Ignored local-only directories (never committed): `stock_firmware/`, `analysis/`
 
 ## Quick Local Build via Release Patcher (No Toolchain Required)
 
-If you don't want to compile the MN103 assembly from scratch, download **`caduceus-penf-v0.3-alpha-patcher.zip`** from the [Releases](https://github.com/Jezzman12/caduceus-penf/releases) page, unzip it, and apply the sparse XOR patch to your own copy of official PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`):
+If you don't want to compile the MN103 assembly from scratch, download **`caduceus-penf-v0.3.1-alpha-patcher.zip`** from the [Releases](https://github.com/Jezzman12/caduceus-penf/releases) page, unzip it, and apply the sparse XOR patch to your own copy of official PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`):
 
 ```bash
 python3 apply_patch.py /path/to/OLY_E_122_3101_0000_0000.BIN
@@ -70,10 +70,10 @@ PATH="$PWD/toolchains/mn10300/bin:$PATH" \
   --stock stock_firmware/OLY_E_122_3101_0000_0000.BIN \
   --out generated/verify_penf_hsl
 
-# 2. Build Caduceus PEN-F v0.3-alpha layered on top of HSL
+# 2. Build Caduceus PEN-F v0.3.1-alpha layered on top of HSL
 python3 patches/caduceus_v01/build.py
 
-# 3. Run all 11 native MN103 emulator verification tests (read-only image)
+# 3. Run all 12 native MN103 emulator verification tests (read-only image)
 python3 patches/caduceus_v01/verify.py
 
 # 4. Generate a sample PENFMOD/LOOKS.BIN (v4)

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build Caduceus PEN-F v0.3-alpha (build 3101) layered on top of PEN-F HSL (alpha-20261017).
+"""Build Caduceus PEN-F v0.3.1-alpha (build 3101) layered on top of PEN-F HSL (alpha-20261017).
 
 Assembles patches/caduceus_v01/caduceus_v01.s, redirects all 14 WB getter call sites
-in Sec 3 to wb_get, verifies strict safety invariants (exact displaced bytes, free FF
-tails, no forbidden opcodes/0xfb, zero runtime writes to firmware image RAM), and emits
-.pkg.bin packages + restore_stock_main_osd.pkg.bin under generated/caduceus_v01/.
+in Sec 3 to wb_trampoline (Sec 2), verifies strict safety invariants (exact displaced bytes,
+free FF tails, strict Sec 1..3 trampoline load-order, no forbidden opcodes/0xfb, zero runtime
+writes to firmware image RAM), and emits .pkg.bin packages under generated/caduceus_v01/.
 """
 from __future__ import annotations
 
@@ -47,17 +47,37 @@ SECTION_RULES = [
     (".wl_hook",        0x604C58A0, 0x604C58A7, "hook",      "a50cc605cc8f04"),
     (".csel_hook",      0x604FB880, 0x604FB887, "hook",      "a00cc905cc9400"),
     (".c11_jtbl",       0x606280AC, 0x606280B0, "hook_data", "a8a54e60"),
-    (".sec1_tramps",    0x601CAFB8, 0x601CB000, "ff_code",   None),
+    (".split_tramp",    0x601CAA08, 0x601CAA50, "ff_code",   None),
+    (".curve_tramp",    0x601CAFB8, 0x601CB000, "ff_code",   None),
+    (".wl_tramp",       0x60427C34, 0x60427C70, "ff_code",   None),
+    (".wb_c11_tramp",   0x60427E78, 0x60427ED0, "ff_code",   None),
     (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code",   None),
+    (".csel_tramp",     0x6069B270, 0x6069B2B0, "ff_code",   None),
     (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code",   None),
-    (".sec4_tramps",    0x60A4FFB4, 0x60A50000, "ff_code",   None),
-    (".sec5_tramps",    0x60FDC7A4, 0x60FDC800, "ff_code",   None),
     (".wb_stub",        0x610F1E58, 0x610F2000, "ff_code",   None),
     (".cad_code",       0x6115B020, 0x6115B800, "ff_code",   None),
 ]
 
-WB_STUB_VMA = 0x610F1E58
+WB_TRAMP_VMA = 0x60427E78
 STOCK_PROP_GET_VMA = 0x600750EE
+SEC_BOUNDS = [
+    (0, 0x60021020, 0x60142800),
+    (1, 0x60142800, 0x6022A800),
+    (2, 0x6022A800, 0x60432800),
+    (3, 0x60432800, 0x606B4800),
+    (4, 0x606B4800, 0x60A76000),
+    (5, 0x60A76000, 0x61010000),
+    (6, 0x61010000, 0x61100000),
+    (7, 0x61100000, 0x61104000),
+    (8, 0x61104000, 0x61481000),
+]
+
+
+def section_of(addr: int) -> int:
+    for idx, lo, hi in SEC_BOUNDS:
+        if lo <= addr < hi:
+            return idx
+    raise AssertionError(f"Address 0x{addr:08x} outside known sections!")
 WB_SITES = [
     0x6054F1E6, 0x6054F200,
     0x6054F343, 0x6054F358,
@@ -202,10 +222,27 @@ def main() -> None:
         exp_bytes = b"\xdd" + struct.pack("<I", exp_rel) + b"\xc0\x0c"
         assert cur == exp_bytes, f"WB site 0x{site:08x} mismatch: {cur.hex()} != {exp_bytes.hex()}"
         assert stock_main[off : off + 7] == exp_bytes, f"Stock WB site 0x{site:08x} mismatch"
-        new_rel = (WB_STUB_VMA - site) & 0xFFFFFFFF
+        new_rel = (WB_TRAMP_VMA - site) & 0xFFFFFFFF
+        assert section_of(WB_TRAMP_VMA) <= section_of(site), f"WB trampoline section order violated at 0x{site:08x}"
         main_buf[off + 1 : off + 5] = struct.pack("<I", new_rel)
 
     patched_main = bytes(main_buf)
+    # Strict section-order audit: every Sec 2/3 hook target & trampoline must reside in Sec <= caller's section!
+    sec45_lo, sec45_hi = 0x606B4800 - BASE, 0x61010000 - BASE
+    assert patched_main[sec45_lo:sec45_hi] == orig_hsl_main[sec45_lo:sec45_hi], "Unexpected modification inside Sec 4 or Sec 5!"
+    hook_target_pairs = [
+        (".sd_hook",    0x602ED5FB, 0x60427FB0),
+        (".mix_hook",   0x604F4649, 0x6069B7BC),
+        (".curve_hook", 0x604F609D, 0x601CAFB8),
+        (".split_hook", 0x604F62D7, 0x601CAA08),
+        (".wl_hook",    0x604C58A0, 0x60427C34),
+        (".csel_hook",  0x604FB880, 0x6069B270),
+        (".c11_jtbl",   0x606280AC, struct.unpack_from("<I", patched_main, 0x606280AC - BASE)[0]),
+    ]
+    for hname, haddr, taddr in hook_target_pairs:
+        assert section_of(taddr) <= section_of(haddr), (
+            f"Section-order violation: {hname} (Sec {section_of(haddr)}) -> 0x{taddr:08x} (Sec {section_of(taddr)})"
+        )
     changed_vs_hsl = sum(1 for a, b in zip(orig_hsl_main, patched_main) if a != b)
     changed_vs_stock = sum(1 for a, b in zip(stock_main, patched_main) if a != b)
 
@@ -239,7 +276,7 @@ def main() -> None:
     summary = {
         "target": "Olympus PEN-F 3.1 build 3101",
         "base": "oly_fw_analysis alpha-20261017 (HSL)",
-        "version": "v0.3-alpha",
+        "version": "v0.3.1-alpha",
         "stock_sha256": EXPECT_STOCK_SHA256,
         "hsl_pkg_sha256": EXPECT_HSL_PKG_SHA256,
         "patched_main_sha256": sha256(patched_main),

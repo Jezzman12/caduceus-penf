@@ -1,4 +1,4 @@
-/* Caduceus for Olympus PEN-F (v0.3-alpha)
+/* Caduceus for Olympus PEN-F (v0.3.1-alpha)
  * Based on Caduceus for the Olympus PEN E-P7 by cakelesscoder (Apache-2.0)
  * and split-toning formula / st_k from Caduceus for OM-3 by androidfanman (Apache-2.0).
  * Target: Olympus PEN-F 3.1 build 3101 (layered on PEN-F HSL alpha-20261017).
@@ -46,9 +46,9 @@
 .section .c11_jtbl,"a"
     .long c11_trampoline
 
-/* ==================== 2. TRAMPOLINES (SEC 1..5 FF TAILS) ==================== */
+/* ==================== 2. TRAMPOLINES (SEC 1..3 FF GAPS ONLY!) ==================== */
 
-.section .sec1_tramps,"ax"
+.section .curve_tramp,"ax"
 .global curve_trampoline
 curve_trampoline:
     call stock_gamma_select,[d2,d3,a2,a3],28
@@ -101,7 +101,7 @@ mix_tramp_stock:
     call stock_matrix_pack,[d2,a2,a3],12
     jmp mix_hook_resume
 
-.section .sec4_tramps,"ax"
+.section .split_tramp,"ax"
 .global split_trampoline
 split_trampoline:
     call stock_gamma_write,[d3,a2,a3],24
@@ -120,8 +120,8 @@ split_trampoline:
 split_tramp_ret:
     jmp split_hook_resume
 
-.section .sec5_tramps,"ax"
-.global wl_trampoline, csel_trampoline
+.section .wl_tramp,"ax"
+.global wl_trampoline
 wl_trampoline:
     cmp 12,d1
     bcc wl_to_hash
@@ -140,6 +140,8 @@ wl_to_hash:
 wl_to_def:
     jmp wl_default_path
 
+.section .csel_tramp,"ax"
+.global csel_trampoline
 csel_trampoline:
     cmp 12,d0
     beq csel_to_mono
@@ -156,6 +158,36 @@ csel_to_mono:
     jmp csel_mono_path
 csel_to_32:
     jmp csel_ret_32
+
+.section .wb_c11_tramp,"ax"
+.global wb_trampoline, c11_trampoline
+wb_trampoline:
+    /* Caller uses `call ...,[d2,d3],12`, so d2 is already saved; d0,d1,a0 preserved! */
+    movbu (sec_loaded_mask),d2
+    cmp 0xff,d2
+    bne wb_tramp_stock
+    movhu (bss_state_handle),d2
+    add -1,d2
+    cmp pool1_max_off,d2
+    bhi wb_tramp_stock
+    jmp wb_get
+wb_tramp_stock:
+    jmp stock_prop_get
+
+c11_trampoline:
+    mov (48,a2),d0
+    cmp 11,d0
+    bne c11_to_stock
+    movbu (sec_loaded_mask),d0
+    cmp 0xff,d0
+    bne c11_to_stock
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool1_max_off,d0
+    bhi c11_to_stock
+    jmp c11_apply
+c11_to_stock:
+    jmp stock_c11_handler
 
 /* ==================== 3. SEC 6 WB STUB + TABLES ==================== */
 
@@ -236,22 +268,6 @@ wb_pass:
     mov d3,d1
     mov 0,a0
     jmp stock_prop_get
-
-.global c11_trampoline
-c11_trampoline:
-    mov (48,a2),d0
-    cmp 11,d0
-    bne c11_to_stock
-    movbu (sec_loaded_mask),d0
-    cmp 0xff,d0
-    bne c11_to_stock
-    movhu (bss_state_handle),d0
-    add -1,d0
-    cmp pool1_max_off,d0
-    bhi c11_to_stock
-    jmp c11_apply
-c11_to_stock:
-    jmp stock_c11_handler
 
 .section .cad_tables,"a"
 .balign 4

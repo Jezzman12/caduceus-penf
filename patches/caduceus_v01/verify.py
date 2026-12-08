@@ -104,14 +104,23 @@ def slice_img(img: bytes, name: str, start: int, end: int, perm: str = "rx") -> 
     return emu.Region(name, start, img[start - BASE : end - BASE], perm)
 
 
+def sec13_tramp_regions(img: bytes) -> list[emu.Region]:
+    """Read-only Sec 1..3 trampoline regions (safe before Sec 4..8 finish loading!)."""
+    return [
+        slice_img(img, "split_tramp",    0x601CAA00, 0x601CAA50, "rx"),
+        slice_img(img, "curve_tramp",    0x601CAFB0, 0x601CB000, "rx"),
+        slice_img(img, "wl_tramp",       0x60427C30, 0x60427C70, "rx"),
+        slice_img(img, "wb_c11_tramp",   0x60427E70, 0x60427ED0, "rx"),
+        slice_img(img, "sd_trampoline",  0x60427FA0, 0x60428000, "rx"),
+        slice_img(img, "csel_tramp",     0x6069B270, 0x6069B2B0, "rx"),
+        slice_img(img, "mix_tramp",      0x6069B7B8, 0x6069B800, "rx"),
+    ]
+
+
 def common_patched_regions(img: bytes) -> list[emu.Region]:
     """Read-only regions containing all Caduceus Sec 1..8 code/tables."""
     return [
-        slice_img(img, "sec1_tramps", 0x601CAFB0, 0x601CB000, "rx"),
-        slice_img(img, "sd_trampoline", 0x60427FA0, 0x60428000, "rx"),
-        slice_img(img, "mix_tramp", 0x6069B7B8, 0x6069B800, "rx"),
-        slice_img(img, "sec4_tramps", 0x60A4FFB0, 0x60A50000, "rx"),
-        slice_img(img, "sec5_tramps", 0x60FDC7A0, 0x60FDC800, "rx"),
+        *sec13_tramp_regions(img),
         slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2000, "rx"),
         slice_img(img, "cad_code", 0x6115B000, 0x6115B800, "rx"),
     ]
@@ -849,7 +858,130 @@ def main() -> None:
     assert unaligned["handle"] == 0xFFFF and [c[0] for c in unaligned["calls"]] == ["malloc", "free"]
 
     print("[PASS] Test 11: all 5 negative/pool-edge tests freed cleanly with handle=0xFFFF and zero leaks")
-    print("\nALL 11 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
+
+    # ------------------------------------------------------------------
+    # TEST 12: Early-boot section-order safety (Sec 4, 5, 6, 8 UNMAPPED!)
+    # ------------------------------------------------------------------
+    # Simulate boot right after Sec 1..3 finish loading (sec_loaded_mask=0x07),
+    # while Sec 4..8 are NOT YET LOADED (unmapped!). Every hook & WB site must
+    # stay strictly inside Sec 0..3 and fall back to stock with ZERO faults!
+    early_bss = struct.pack("<BBH", 0x07, 0, 0)
+
+    # 12a. SD_HOOK (even with half-press code 0x02000100!)
+    st12 = bytearray(0x1100)
+    struct.pack_into("<I", st12, (emu.INITIAL_SP - emu.STACK) + 52, 0x02000100)
+    r12a = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "sd_hook_site", 0x602ED5F0, 0x602ED610, "rx"),
+        emu.Region("ev_filter_stub", EVENT_FILTER, b"\xde\x00\x04", "rx"),  # retf [],4
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(st12), "rw"),
+    ], {"d0": 0x02000100, "sp": emu.INITIAL_SP, "pc": SD_HOOK, "psw": 0x400}, SD_HOOK_RESUME, limit=1000)
+    assert r12a["fault"] is None and r12a["registers"]["pc"] == SD_HOOK_RESUME
+
+    # 12b. MIX_HOOK (even with key d3=11!)
+    d2_12m = emu.INITIAL_SP + 48
+    r12b = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "matrix_code", 0x604F41B0, 0x604F4660, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        emu.Region("stock_mat_in", 0x10000000, bytes(32), "r"),
+    ], {"d0": d2_12m, "d1": 0x10000000, "d2": d2_12m, "d3": 11, "a0": d2_12m, "a1": 0x10000000, "a2": 0x10000000, "a3": 0x10000000, "sp": emu.INITIAL_SP, "pc": MIX_HOOK, "psw": 0x400}, MIX_HOOK_RESUME, limit=10000)
+    assert r12b["fault"] is None and r12b["registers"]["pc"] == MIX_HOOK_RESUME, f"12b failed: {r12b}"
+
+    # 12c. CURVE_HOOK (even with key=11!)
+    st12c = bytearray(0x1100)
+    r_eb = bytearray(0x500)
+    struct.pack_into("<H", r_eb, 28, 0x0101)
+    c_eb = bytearray(0x80)
+    struct.pack_into("<I", c_eb, 48, 11)
+    struct.pack_into("<I", st12c, (emu.INITIAL_SP - emu.STACK) + 52, 0x20001000)
+    struct.pack_into("<I", st12c, (emu.INITIAL_SP - emu.STACK) + 56, 0x20002000)
+    r12c = emu.execute([
+        *sec13_tramp_regions(patched),
+        *make_prop_regions(patched, profile_num=1),
+        slice_img(patched, "gamma_sel", 0x604F5AC0, 0x604F6100, "rx"),
+        slice_img(patched, "gamma_var", 0x604FBB60, 0x604FBBD0, "rx"),
+        slice_img(patched, "gamma_tbl", 0x6062F250, 0x60630900, "r"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(st12c), "rw"),
+        emu.Region("R", 0x20001000, bytes(r_eb), "rw"),
+        emu.Region("C", 0x20002000, bytes(c_eb), "r"),
+    ], {"d0": 0x20001000, "d1": emu.INITIAL_SP + 68, "a0": 0x20001000, "a1": emu.INITIAL_SP + 64, "sp": emu.INITIAL_SP, "pc": CURVE_HOOK, "psw": 0x400}, CURVE_HOOK_RESUME, limit=20000)
+    assert r12c["fault"] is None and r12c["registers"]["pc"] == CURVE_HOOK_RESUME, f"12c failed: {r12c.get('diagnostics')}"
+
+    # 12d. SPLIT_HOOK (even with key=11!)
+    st12s = bytearray(0x1100)
+    struct.pack_into("<I", st12s, (emu.INITIAL_SP - emu.STACK) + 4, 0x20006000)
+    struct.pack_into("<I", st12s, (emu.INITIAL_SP - emu.STACK) + 8, 0x20006000)
+    struct.pack_into("<I", st12s, (emu.INITIAL_SP - emu.STACK) + 28, 0x20004000)
+    struct.pack_into("<I", st12s, (emu.INITIAL_SP - emu.STACK) + 56, 0x20002000)
+    r12d = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "gamma_wr", 0x604F5F00, 0x604F6300, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(st12s), "rw"),
+        emu.Region("O", 0x20004000, bytes(0x1300), "rw"),
+        emu.Region("C", 0x20002000, bytes(c_eb), "r"),
+        emu.Region("ramp", 0x20006000, bytes(512), "r"),
+    ], {"d0": 0, "d1": 0x20006000, "a0": 0x20004000, "a1": 0x20006000, "a2": 0x20006000, "a3": 0x20006000, "sp": emu.INITIAL_SP, "pc": SPLIT_HOOK, "psw": 0x400}, SPLIT_HOOK_RESUME, limit=600000)
+    assert r12d["fault"] is None and r12d["registers"]["pc"] == SPLIT_HOOK_RESUME, f"12d failed: {r12d}"
+
+    # 12e. WL_HOOK & CSEL_HOOK (d1=11 / d0=11, R+12=0 and 2306!)
+    r12e = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "wl_site", 0x604C5890, 0x604C58C0, "rx"),
+        emu.Region("wl_def", WL_DEFAULT_PATH, b"\xcb" * 4, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+    ], {"d1": 11, "sp": emu.INITIAL_SP, "pc": WL_HOOK, "psw": 0x400}, WL_DEFAULT_PATH, limit=100)
+    assert r12e["fault"] is None and r12e["registers"]["pc"] == WL_DEFAULT_PATH
+
+    for r12_val, exp_pc in ((0, CSEL_NEXT_CASE), (2306, CSEL_RET_32)):
+        r12f = emu.execute([
+            *sec13_tramp_regions(patched),
+            slice_img(patched, "csel_site", 0x604FB870, CSEL_NEXT_CASE, "rx"),
+            emu.Region("csel_stubs", CSEL_NEXT_CASE, b"\xcb" * (CSEL_RET_32 - CSEL_NEXT_CASE + 4), "rx"),
+            emu.Region("box", 0x20040000, struct.pack("<I", 0x20030000), "r"),
+            emu.Region("req_R", 0x20030000, struct.pack("<16s", b"\x00" * 12 + struct.pack("<H", r12_val) + b"\x00\x00"), "r"),
+            emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        ], {"d0": 11, "a2": 0x20040000, "sp": emu.INITIAL_SP, "pc": CSEL_HOOK, "psw": 0x400}, exp_pc, limit=100)
+        assert r12f["fault"] is None and r12f["registers"]["pc"] == exp_pc
+
+    # 12f. C11_JTBL (even with key=11!)
+    ctx12 = bytearray(0x80)
+    struct.pack_into("<I", ctx12, 8, 0x20060000 - 6056)
+    struct.pack_into("<I", ctx12, 48, 11)
+    r12g = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "c11_s", 0x604E9FC0, 0x604EA035, "rx"),
+        slice_img(patched, "c11_h", 0x604EA5A0, 0x604EA630, "rx"),
+        slice_img(patched, "c11_t", 0x604EABA0, 0x604EABF0, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("ctx", 0x20050000, bytes(ctx12), "r"),
+        emu.Region("bank", 0x20060000, bytes(256), "rw", capture=True),
+        emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+    ], {"d0": 11, "a0": 0x20050000, "a2": 0x20050000, "sp": emu.INITIAL_SP, "pc": struct.unpack_from("<I", patched, C11_JTBL - BASE)[0], "psw": 0x400}, C11_RET, limit=10000)
+    assert r12g["fault"] is None and r12g["registers"]["pc"] == C11_RET
+
+    # 12g. Both WB sites (0x6054F1E6 A-B, 0x6054F200 G-M) with Sec 6/8 UNMAPPED!
+    for wbsite, wbkey, expect_val in ((WB_SITE_AB, 0x84F9, 2), (WB_SITE_GM, 0x9679, -1)):
+        r12w = emu.execute([
+            *sec13_tramp_regions(patched),
+            *make_prop_regions(patched, profile_num=1, pmode=11, wb_cat=1, wb_ab_stock=2, wb_gm_stock=255),
+            slice_img(patched, "wb_site", wbsite & ~0xF, (wbsite + 0x20) & ~0xF, "rx"),
+            emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+            emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        ], {"d0": wbkey, "d1": 0, "a0": 0, "sp": emu.INITIAL_SP, "pc": wbsite, "psw": 0x400}, wbsite + 7, limit=10000)
+        assert r12w["fault"] is None and r12w["registers"]["pc"] == wbsite + 7
+        val = r12w["registers"]["d0"]
+        if val >= 0x80000000:
+            val -= 0x100000000
+        assert val == expect_val, f"Early WB 0x{wbsite:08x}: {val} != {expect_val}"
+
+    print("[PASS] Test 12: Early-boot section-order audit PASSED across all 9 entry points with Sec 4/5/6/8 UNMAPPED!")
+    print("\nALL 12 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
 
 
 if __name__ == "__main__":
