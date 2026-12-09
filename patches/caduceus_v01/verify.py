@@ -28,6 +28,7 @@ Suites executed natively on REAL patched PEN-F 3101 machine code in penf-mn103:
 """
 from __future__ import annotations
 
+import argparse
 import struct
 import sys
 import zlib
@@ -457,8 +458,13 @@ def pack_split_byte(col: int, strength: int) -> int:
 
 
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--patched", type=Path, default=PATCHED_MAIN_PATH)
+    ap.add_argument("--no-wb", action="store_true", help="Verify conservative --no-wb build (14 WB_SITES stock pass-through)")
+    args = ap.parse_args()
+
     stock = STOCK_MAIN_PATH.read_bytes()
-    patched = PATCHED_MAIN_PATH.read_bytes()
+    patched = args.patched.read_bytes()
     expect_handle = (POOL1_BLOCK - POOL1_BASE) + 1
 
     # ------------------------------------------------------------------
@@ -709,9 +715,14 @@ def main() -> None:
     v_cwb, _ = run_wb_site(patched, WB_SITE_AB, 0x84F9, prof=1, pmode=11, wb_cat=3, hval=expect_handle)  # CWB fallback!
     v_nat, _ = run_wb_site(patched, WB_SITE_AB, 0x84F9, prof=1, pmode=1, wb_cat=1, hval=expect_handle)   # non-COLOR fallback!
     v_stk, _ = run_wb_site(stock, WB_SITE_AB, 0x84F9, prof=1, pmode=11, wb_cat=1, hval=0)
-    assert v_ab == 3 and v_gm == -2 and v_cwb == v_stk and v_nat == v_stk
-    assert rw1["d2"] == 0x11111111 and rw1["d3"] == 0x22222222
-    print("[PASS] Test 8: Per-Profile WB override (+3/-2) + CWB/non-COLOR stock fallback verified")
+    if args.no_wb:
+        assert v_ab == v_stk and v_gm == -1 and v_cwb == v_stk and v_nat == v_stk
+        assert rw1["d2"] == 0x11111111 and rw1["d3"] == 0x22222222
+        print("[PASS] Test 8: --no-wb mode verified (all 14 WB sites stay 100% stock pass-through)")
+    else:
+        assert v_ab == 3 and v_gm == -2 and v_cwb == v_stk and v_nat == v_stk
+        assert rw1["d2"] == 0x11111111 and rw1["d3"] == 0x22222222
+        print("[PASS] Test 8: Per-Profile WB override (+3/-2) + CWB/non-COLOR stock fallback verified")
 
     # ------------------------------------------------------------------
     # TEST 9: Hardware Grain (wl_hook -> wl_apply -> grain_mod -> csel_hook)

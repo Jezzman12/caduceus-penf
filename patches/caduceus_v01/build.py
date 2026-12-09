@@ -8,6 +8,7 @@ writes to firmware image RAM), and emits .pkg.bin packages under generated/caduc
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -35,8 +36,10 @@ AS = TOOLCHAIN_BIN / "mn10300-elf-as"
 LD = TOOLCHAIN_BIN / "mn10300-elf-ld"
 OBJCOPY = TOOLCHAIN_BIN / "mn10300-elf-objcopy"
 OBJDUMP = TOOLCHAIN_BIN / "mn10300-elf-objdump"
+NM = TOOLCHAIN_BIN / "mn10300-elf-nm"
 
-OUT_DIR = ROOT / "generated/caduceus_v01"
+DEFAULT_OUT_DIR = ROOT / "generated/caduceus_v01"
+NOWB_OUT_DIR = ROOT / "generated/caduceus_v01_nowb"
 
 SECTION_RULES = [
     # (section_name, vma, max_end_exclusive, mode, expect_hex_or_None)
@@ -144,7 +147,27 @@ def audit_code_section(name: str, vma: int, raw: bytes, asm_dir: Path) -> None:
                 )
 
 
+def audit_elf_alignment(elf_path: Path) -> None:
+    """Enforce natural alignment on data/table symbols (real MN103 faults on misaligned word reads)."""
+    res = subprocess.run([str(NM), "-n", str(elf_path)], capture_output=True, text=True, check=True)
+    syms: dict[str, int] = {}
+    for line in res.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 3:
+            syms[parts[2]] = int(parts[0], 16)
+    for name, align in [("curve_rows", 4), ("bloom_w", 2), ("clarity_w", 2), ("bss_state_handle", 2)]:
+        assert name in syms, f"Missing symbol {name} in ELF"
+        assert syms[name] % align == 0, f"Misaligned symbol {name} @ 0x{syms[name]:08x} (need align {align})"
+
+
 def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-wb", action="store_true", help="Leave all 14 WB_SITES untouched stock for conservative first boot")
+    ap.add_argument("--out-dir", type=Path, default=None)
+    args = ap.parse_args()
+
+    out_dir = args.out_dir or (NOWB_OUT_DIR if args.no_wb else DEFAULT_OUT_DIR)
+
     if not STOCK_PATH.exists():
         raise SystemExit(f"Missing stock firmware: {STOCK_PATH}")
     if not HSL_PKG_PATH.exists():
@@ -161,14 +184,15 @@ def main() -> None:
     hsl_blocks = oly_container.parse(hsl_bytes)
     assert len(hsl_blocks) == 2 and hsl_blocks[0].kind == 0x100 and hsl_blocks[1].kind == 0x101
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    asm_dir = OUT_DIR / "assembly"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    asm_dir = out_dir / "assembly"
     asm_dir.mkdir(parents=True, exist_ok=True)
 
     obj_path = asm_dir / "caduceus_v01.o"
     elf_path = asm_dir / "caduceus_v01.elf"
     subprocess.run([str(AS), "-o", str(obj_path), str(HERE / "caduceus_v01.s")], check=True)
     subprocess.run([str(LD), "--no-relax", "-T", str(HERE / "layout.ld"), "-o", str(elf_path), str(obj_path)], check=True)
+    audit_elf_alignment(elf_path)
 
     main_buf = bytearray(hsl_blocks[0].payload)
     orig_hsl_main = bytes(main_buf)
@@ -214,7 +238,8 @@ def main() -> None:
             "sha256": sha256(sec_bytes),
         }
 
-    # Patch all 14 WB getter call sites (only rewrite rel32 bytes +1..+4 of `call 0x600750ee,[d2,d3],12`)
+    # Verify (or patch) all 14 WB getter call sites
+    wb_sites_patched = 0
     for site in WB_SITES:
         off = site - BASE
         cur = bytes(main_buf[off : off + 7])
@@ -222,11 +247,17 @@ def main() -> None:
         exp_bytes = b"\xdd" + struct.pack("<I", exp_rel) + b"\xc0\x0c"
         assert cur == exp_bytes, f"WB site 0x{site:08x} mismatch: {cur.hex()} != {exp_bytes.hex()}"
         assert stock_main[off : off + 7] == exp_bytes, f"Stock WB site 0x{site:08x} mismatch"
-        new_rel = (WB_TRAMP_VMA - site) & 0xFFFFFFFF
-        assert section_of(WB_TRAMP_VMA) <= section_of(site), f"WB trampoline section order violated at 0x{site:08x}"
-        main_buf[off + 1 : off + 5] = struct.pack("<I", new_rel)
+        if not args.no_wb:
+            new_rel = (WB_TRAMP_VMA - site) & 0xFFFFFFFF
+            assert section_of(WB_TRAMP_VMA) <= section_of(site), f"WB trampoline section order violated at 0x{site:08x}"
+            main_buf[off + 1 : off + 5] = struct.pack("<I", new_rel)
+            wb_sites_patched += 1
 
     patched_main = bytes(main_buf)
+    if args.no_wb:
+        for site in WB_SITES:
+            off = site - BASE
+            assert patched_main[off : off + 7] == stock_main[off : off + 7], f"--no-wb modified WB site 0x{site:08x}"
     # Strict section-order audit: every Sec 2/3 hook target & trampoline must reside in Sec <= caller's section!
     sec45_lo, sec45_hi = 0x606B4800 - BASE, 0x61010000 - BASE
     assert patched_main[sec45_lo:sec45_hi] == orig_hsl_main[sec45_lo:sec45_hi], "Unexpected modification inside Sec 4 or Sec 5!"
@@ -246,7 +277,7 @@ def main() -> None:
     changed_vs_hsl = sum(1 for a, b in zip(orig_hsl_main, patched_main) if a != b)
     changed_vs_stock = sum(1 for a, b in zip(stock_main, patched_main) if a != b)
 
-    decoded_main_path = OUT_DIR / "patched_main.decoded.bin"
+    decoded_main_path = out_dir / "patched_main.decoded.bin"
     decoded_main_path.write_bytes(patched_main)
 
     patched_main_blk = oly_container.replace_payload(hsl_blocks[0], patched_main)
@@ -266,9 +297,10 @@ def main() -> None:
             csum = (oly_container.sum32(blk.header) + oly_container.sum32(blk.payload) + oly_container.sum32(blk.trailer)) & 0xFFFFFFFF
             assert csum == 0, f"{label} checksum invalid"
 
-    p_main_osd = OUT_DIR / "caduceus_penf_v01_main_osd.pkg.bin"
-    p_main_only = OUT_DIR / "caduceus_penf_v01_main_only.pkg.bin"
-    p_restore = OUT_DIR / "restore_stock_main_osd.pkg.bin"
+    prefix = "caduceus_penf_v01_nowb" if args.no_wb else "caduceus_penf_v01"
+    p_main_osd = out_dir / f"{prefix}_main_osd.pkg.bin"
+    p_main_only = out_dir / f"{prefix}_main_only.pkg.bin"
+    p_restore = out_dir / "restore_stock_main_osd.pkg.bin"
     p_main_osd.write_bytes(pkg_main_osd)
     p_main_only.write_bytes(pkg_main_only)
     p_restore.write_bytes(restore_pkg)
@@ -276,14 +308,14 @@ def main() -> None:
     summary = {
         "target": "Olympus PEN-F 3.1 build 3101",
         "base": "oly_fw_analysis alpha-20261017 (HSL)",
-        "version": "v0.3.1-alpha",
+        "version": "v0.3.1-safe-nowb" if args.no_wb else "v0.3.1-alpha",
         "stock_sha256": EXPECT_STOCK_SHA256,
         "hsl_pkg_sha256": EXPECT_HSL_PKG_SHA256,
         "patched_main_sha256": sha256(patched_main),
         "changed_bytes_vs_hsl": changed_vs_hsl,
         "changed_bytes_vs_stock": changed_vs_stock,
         "total_section_bytes": total_section_bytes,
-        "wb_sites_patched": len(WB_SITES),
+        "wb_sites_patched": wb_sites_patched,
         "sections": sections_meta,
         "packages": {
             p_main_osd.name: {"bytes": len(pkg_main_osd), "sha256": sha256(pkg_main_osd)},
@@ -291,7 +323,7 @@ def main() -> None:
             p_restore.name: {"bytes": len(restore_pkg), "sha256": sha256(restore_pkg)},
         },
     }
-    (OUT_DIR / "build.json").write_text(json.dumps(summary, indent=2) + "\n")
+    (out_dir / "build.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(json.dumps(summary, indent=2))
 
 
