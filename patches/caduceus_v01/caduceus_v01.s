@@ -49,6 +49,23 @@
 .section .wl_fast_jtbl,"a"
     .long wl_fast_trampoline
 
+.section .exif_hook,"ax"
+    call exif_tramp,[d2,d3],12
+
+.section .sdk_api_kill,"a"
+    .long kh_ret0
+
+.section .key_hook,"ax"
+    jmp bank_key_hook
+    nop
+    nop
+
+.section .str_hook,"ax"
+    jmp str_name_hook
+    .rept 17
+    nop
+    .endr
+
 /* ==================== 2. TRAMPOLINES (SEC 1..3 FF GAPS ONLY!) ==================== */
 
 .section .curve_tramp,"ax"
@@ -96,11 +113,8 @@ sd_tramp_stock:
 .else
     cmp 0x02000100,d0
     bne sd_tramp_stock
-    movbu (sec_loaded_mask),d1
+    mov (sec_loaded_mask),d1
     cmp 0xff,d1
-    bne sd_tramp_stock
-    movhu (bss_state_handle),d1
-    cmp 0,d1
     bne sd_tramp_stock
     call sd_load_looks,[d2,d3,a2,a3],44
     mov (52,sp),d0
@@ -108,6 +122,21 @@ sd_tramp_stock:
     call stock_event_filter,[],4
     jmp sd_hook_resume
 .endif
+
+.section .exif_tramp,"ax"
+.global exif_tramp
+exif_tramp:
+    /* Preserve d0,d1,a0,a1; d2/d3 already saved by caller's `call ..., [d2,d3], 12`! */
+    mov (sec_loaded_mask),d2
+    mov d2,d3
+    extb d3
+    cmp -1,d3
+    bne exif_tramp_stock
+    cmp 255,d2
+    bls exif_tramp_stock
+    jmp exif_get
+exif_tramp_stock:
+    jmp stock_prop_get
 
 .section .mix_trampoline,"ax"
 .global mix_trampoline
@@ -377,6 +406,8 @@ str_looks_path:
     .asciz "C:\\PENFMOD\\LOOKS.BIN"
 str_mode_r:
     .asciz "r"
+str_ex_uc:
+    .asciz "Caduceus "
 .ifdef DIAG_MODE
 str_diag_path:
     .asciz "C:\\PENFMOD\\DIAG.BIN"
@@ -384,10 +415,436 @@ str_mode_w:
     .asciz "w"
 .endif
 
-/* ==================== 4. SEC 8 MAIN CODE + FX ==================== */
+/* ==================== 4. SEC 4 v0.4 CODE (BANK SWITCHER + NAMING + EXIF) ==================== */
 
-.section .cad_code,"ax"
-.global sd_load_looks, get_color_slot, mix_apply, curve_apply, wl_apply, grain_mod
+.section .sec4_v04,"ax"
+.global kh_ret0, bank_activate, str_name_hook, bank_key_hook, exif_get
+
+kh_ret0:
+    clr d0
+    rets
+
+/* bank_activate: a2 = P, d0 = bank_idx (0..num_banks-1). Preserves d2/d3/a2/a3 via frame. */
+.balign 4
+bank_activate:
+    movbu (7,a2),d1                     /* num_banks */
+    cmp d1,d0
+    bcs ba_idx_ok
+    clr d0
+ba_idx_ok:
+    movbu d0,(8,a2)                     /* active_bank */
+
+    /* Copy 3 x 48 = 144 B (36 dwords) from P + 448 + bank_idx*144 -> P + 16 */
+    mov d0,d1
+    asl 7,d0
+    asl 4,d1
+    add d1,d0                           /* 144 * bank_idx */
+    mov a2,a0
+    add 448,a0
+    add d0,a0
+    mov a2,a1
+    add 16,a1
+    mov 36,d1
+ba_copy_slots:
+    mov (a0),d0
+    mov d0,(a1)
+    inc4 a0
+    inc4 a1
+    add -1,d1
+    bne ba_copy_slots
+
+    /* Compute active valid_mask (P+4) & name_mask (P+5) */
+    clr d2
+    clr d3
+    mov 1,d1                            /* bit 1, 2, 4 */
+    mov a2,a0
+    add 16,a0
+ba_mask_loop:
+    movbu (a0),d0
+    or d0,d2
+    movbu (32,a0),d0
+    cmp 0,d0
+    beq ba_mask_noname
+    or d1,d3
+ba_mask_noname:
+    add d1,d1
+    add 48,a0
+    cmp 8,d1
+    bne ba_mask_loop
+    movbu d2,(4,a2)
+    movbu d3,(5,a2)
+
+    /* Build 6 NUL-terminated UTF-16LE labels at P + 160 + idx*48 (idx = 0..5) */
+    clr d3
+ba_lbl_loop:
+    mov d3,d0
+    mov d0,d1
+    asl 5,d0
+    asl 4,d1
+    add d1,d0
+    mov a2,a1
+    add 160,a1
+    add d0,a1                           /* a1 = dst UTF-16LE buffer */
+
+    mov d3,d2                           /* d2 = slot 0..2 */
+    cmp 3,d2
+    bcs ba_chk_bank_pfx
+    add -3,d2
+    mov 64,d0                           /* '@' */
+    movhu d0,(a1)
+    add 2,a1
+    mov 65,d0                           /* 'A' */
+    movhu d0,(a1)
+    add 2,a1
+    mov 48,d0                           /* '0' */
+    movhu d0,(a1)
+    add 2,a1
+    mov 66,d0                           /* 'B' */
+    movhu d0,(a1)
+    add 2,a1
+    mov 50,d0                           /* '2' + slot -> '2'/'3'/'4' */
+    add d2,d0
+    movhu d0,(a1)
+    add 2,a1
+    mov 64,d0                           /* '@' */
+    movhu d0,(a1)
+    add 2,a1
+
+ba_chk_bank_pfx:
+    movbu (7,a2),d0
+    cmp 1,d0
+    bls ba_copy_name
+    mov 66,d0                           /* 'B' */
+    movhu d0,(a1)
+    add 2,a1
+    movbu (8,a2),d0
+    add 1,d0                            /* bank_num = 1..10 */
+    cmp 10,d0
+    bcs ba_one_digit
+    mov 49,d1                           /* '1' */
+    movhu d1,(a1)
+    add 2,a1
+    add -10,d0
+ba_one_digit:
+    add 48,d0                           /* '0'..'9' */
+    movhu d0,(a1)
+    add 2,a1
+    mov 58,d0                           /* ':' */
+    movhu d0,(a1)
+    add 2,a1
+
+ba_copy_name:
+    mov d2,d0
+    mov d0,d1
+    asl 5,d0
+    asl 4,d1
+    add d1,d0
+    add 48,d0                           /* 16 + slot*48 + 32 */
+    mov a2,a0
+    add d0,a0
+ba_wcp:
+    movbu (a0),d0
+    movhu d0,(a1)
+    inc a0
+    add 2,a1
+    cmp 0,d0
+    bne ba_wcp
+
+    inc d3
+    cmp 6,d3
+    bcs ba_lbl_loop
+    ret [d2,d3,a2,a3],20
+
+/* str_name_hook: at 0x60bcb228 (callers use `call ...,[d2],8`, d0 = u16 string_id -> a0 = UTF-16LE ptr). */
+.balign 4
+str_name_hook:
+    mov d0,d2
+    exthu d2
+
+    mov d2,d0
+    mov 2749,d1
+    sub d1,d0
+    cmp 6,d0                            /* 2749..2754 -> idx 0..5 */
+    bcs sn_matched
+
+    mov d2,d0
+    mov 2859,d1
+    sub d1,d0
+    cmp 3,d0                            /* 2859..2861 -> idx 0..2 */
+    bcc str_stock
+
+sn_matched:
+    mov d0,a1                           /* save idx 0..5 in a1 */
+    movbu (sec_loaded_mask),d0
+    cmp 0xff,d0
+    bne str_stock
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool1_max_off,d0
+    bhi str_stock
+    btst 3,d0
+    bne str_stock
+    mov pool1_base,a0
+    add d0,a0
+    mov (a0),d0
+    cmp 0x32564443,d0                   /* 'CDV2' */
+    bne str_stock
+
+    mov a1,d0
+    cmp 3,d0
+    bcs sn_slot_ok
+    add -3,d0
+sn_slot_ok:
+    mov 1,d1
+    cmp 0,d0
+    beq sn_chk_nm
+    mov 2,d1
+    cmp 1,d0
+    beq sn_chk_nm
+    mov 4,d1
+sn_chk_nm:
+    movbu (5,a0),d0                     /* name_mask */
+    and d1,d0
+    beq str_stock
+
+    mov a1,d0
+    mov d0,d1
+    asl 5,d0
+    asl 4,d1
+    add d1,d0
+    add 160,d0
+    add d0,a0                           /* a0 = P + 160 + idx*48 */
+    ret [d2],8
+
+str_stock:
+    mov d2,d0
+    call stock_lang_get,[],0
+    extbu d0
+    asl2 d0
+    mov lang_str_tables,a0
+    mov (d0,a0),a0
+    exthu d2
+    asl2 d2
+    mov (d2,a0),a0
+    ret [d2],8
+
+/* bank_key_hook: at 0x60bb0824 (entered via `call 0x60bb0824,[d2,d3,a2,a3],36`).
+ * Intercepts OLY_PRESS_DEL_KEY (+1) & OLY_LONG_PRESS_DEL_KEY (-1) ONLY from
+ * ShootingCommon STATE EXECUTE (return PC = 0x60bb3832), never Playback/Menus.
+ */
+.balign 4
+bank_key_hook:
+    mov mdr,d2
+    cmp 0x60bb3832,d2
+    bne bank_key_pass
+    cmp 0x01000026,d0                   /* OLY_PRESS_DEL_KEY */
+    beq bank_key_next
+    cmp 0x01000028,d0                   /* OLY_LONG_PRESS_DEL_KEY */
+    bne bank_key_pass
+    mov -1,d2
+    bra bank_key_do
+bank_key_next:
+    mov 1,d2
+bank_key_do:
+    add -24,sp
+    mov d0,(4,sp)
+    mov d1,(8,sp)
+    mov a0,(12,sp)
+    mov a1,(16,sp)
+    mov mdr,d0
+    mov d0,(20,sp)
+    mov d2,d0
+    call bank_try_switch,[d2,d3,a2,a3],20
+    cmp 1,d0
+    bne bank_key_restore
+    mov (20,sp),d0
+    mov d0,mdr
+    add 24,sp
+    mov 1,d0                            /* consumed */
+    ret [d2,d3,a2,a3],36
+bank_key_restore:
+    mov (20,sp),d0
+    mov d0,mdr
+    mov (4,sp),d0
+    mov (8,sp),d1
+    mov (12,sp),a0
+    mov (16,sp),a1
+    add 24,sp
+bank_key_pass:
+    mov a0,(4,sp)
+    mov 0,a3
+    mov a3,a2
+    clr d3
+    cmp d3,d1
+    jmp key_disp_resume
+
+/* bank_try_switch: d0 = delta (+1 or -1) -> d0 = 1 if switched, else 0. */
+bank_try_switch:
+    mov d0,d3
+    movbu (sec_loaded_mask),d0
+    cmp 0xff,d0
+    bne bts_fail
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool1_max_off,d0
+    bhi bts_fail
+    btst 3,d0
+    bne bts_fail
+    mov pool1_base,a2
+    add d0,a2
+    mov (a2),d0
+    cmp 0x32564443,d0                   /* 'CDV2' */
+    bne bts_fail
+    movbu (7,a2),d2                     /* num_banks */
+    cmp 1,d2
+    bls bts_fail
+
+    mov 111,d0                          /* picture mode == 11 (COLOR) */
+    call stock_live_get,[],4
+    cmp 11,d0
+    bne bts_fail
+
+    movbu (8,a2),d0                     /* active_bank */
+    add d3,d0
+    cmp 0,d0
+    bge bts_chk_hi
+    add d2,d0
+    bra bts_apply
+bts_chk_hi:
+    cmp d2,d0
+    bcs bts_apply
+    sub d2,d0
+bts_apply:
+    call bank_activate,[d2,d3,a2,a3],20
+    mov 1,d0
+    ret [d2,d3,a2,a3],20
+bts_fail:
+    clr d0
+    ret [d2,d3,a2,a3],20
+
+/* exif_get: reached from exif_tramp on capture setup `0x6054edef` (`key = 0x5ef1`). */
+.balign 4
+exif_get:
+    mov a1,d2
+    mov (20,sp),a0                      /* cap = caller's (8,sp) */
+    call exif_fill,[d2,d3,a2,a3],20
+    mov d2,a1
+    mov 24305,d0
+    clr d1
+    mov 0,a0
+    jmp stock_prop_get
+
+/* exif_fill: a0 = cap -> writes ImageDescription (cap+1448) & UserComment (cap+2196) if named COLOR preset active. */
+exif_fill:
+    mov a0,d2                           /* d2 = cap */
+    movbu (sec_loaded_mask),d0
+    cmp 0xff,d0
+    bne ef_done
+    movhu (bss_state_handle),d0
+    add -1,d0
+    cmp pool1_max_off,d0
+    bhi ef_done
+    btst 3,d0
+    bne ef_done
+    mov pool1_base,a2
+    add d0,a2
+    mov (a2),d0
+    cmp 0x32564443,d0                   /* 'CDV2' */
+    bne ef_done
+
+    mov 111,d0                          /* picture mode == 11 (COLOR) */
+    call stock_live_get,[],4
+    cmp 11,d0
+    bne ef_done
+
+    mov 912,d0                          /* COLOR slot 1..3 */
+    call stock_live_get,[],4
+    add -1,d0
+    cmp 3,d0
+    bcc ef_done
+
+    mov 1,d1
+    cmp 0,d0
+    beq ef_chk_nm
+    mov 2,d1
+    cmp 1,d0
+    beq ef_chk_nm
+    mov 4,d1
+ef_chk_nm:
+    movbu (5,a2),d3                     /* name_mask */
+    and d1,d3
+    beq ef_done
+
+    mov d0,d1
+    asl 5,d0
+    asl 4,d1
+    add d1,d0
+    add 48,d0                           /* 16 + slot*48 + 32 */
+    mov a2,a3
+    add d0,a3                           /* a3 = ASCII name */
+    movbu (a3),d0
+    cmp 0,d0
+    beq ef_done
+
+    /* ImageDescription (cap+1448, 32 B, NUL-padded) */
+    mov d2,a0
+    add 1448,a0
+    mov a3,a1
+    mov 31,d3
+    call exif_cp,[],4
+    mov d2,d1
+    add 1480,d1
+    clr d0
+    call exif_fl,[],4
+
+    /* UserComment text (cap+2196, 117 B, space-padded) */
+    mov d2,a0
+    add 2196,a0
+    mov str_ex_uc,a1
+    mov 9,d3
+    call exif_cp,[],4
+    mov a3,a1
+    mov 16,d3
+    call exif_cp,[],4
+    mov d2,d1
+    add 2313,d1
+    mov 32,d0
+    call exif_fl,[],4
+ef_done:
+    ret [d2,d3,a2,a3],20
+
+exif_cp:
+    movbu (a1),d0
+    cmp 0,d0
+    beq ec_done
+    cmp 0,d3
+    beq ec_done
+    add 1,a1
+    add -1,d3
+    cmp 32,d0
+    bcs exif_cp
+    cmp 127,d0
+    bcc exif_cp
+    movbu d0,(a0)
+    add 1,a0
+    bra exif_cp
+ec_done:
+    ret [],4
+
+exif_fl:
+    mov a0,d3
+    cmp d1,d3
+    bcc efl_done
+    movbu d0,(a0)
+    add 1,a0
+    bra exif_fl
+efl_done:
+    ret [],4
+
+/* ==================== 4b. SEC 4v04b SD LOADER (UP TO 30 PRESETS / 10 BANKS) ==================== */
+
+.section .sec4_v04b,"ax"
+.global sd_load_looks
 
 sd_load_looks:
 .ifdef DIAG_MODE
@@ -496,13 +953,13 @@ sd_mounted:
     clr d0
     mov d0,(4,sp)
     mov d0,(8,sp)
+    mov d0,(28,sp)                      /* any_name flag */
 .ifdef DIAG_MODE
-    mov d0,(28,sp)
     mov d0,(32,sp)
     mov d0,(36,sp)
 .endif
 
-    mov 1024,d0
+    mov 2048,d0
     call stock_malloc,[],4
 .ifdef DIAG_MODE
     mov a0,(76,sp)                      /* diag[9] = pbuf */
@@ -537,9 +994,10 @@ sd_pool_ok:
     bne sd_free_ret
 .endif
 
+    /* Zero P+0..1887 (472 dwords) */
     mov a0,a2
     clr d0
-    mov 40,d1
+    mov 472,d1
 sd_zero_loop:
     mov d0,(a2)
     inc4 a2
@@ -563,8 +1021,9 @@ sd_fopen_ok:
 .endif
     mov a0,(8,sp)
 
+    /* Read 64-B header into P+1920 */
     mov (4,sp),a0
-    add 256,a0
+    add 1920,a0
     mov 1,d0
     mov 64,d1
     mov (8,sp),a1
@@ -572,7 +1031,7 @@ sd_fopen_ok:
 .ifdef DIAG_MODE
     mov d0,(84,sp)                      /* diag[11] = hdr_read */
     mov (4,sp),a2
-    add 256,a2
+    add 1920,a2
     mov (a2),d1
     mov d1,(88,sp)                      /* diag[12] = first 4 bytes of file */
     cmp 64,d0
@@ -585,7 +1044,7 @@ sd_hdr_read_ok:
     cmp 64,d0
     bne sd_close_ret
     mov (4,sp),a2
-    add 256,a2
+    add 1920,a2
     mov (a2),d0
 .endif
 .ifdef DIAG_MODE
@@ -617,7 +1076,7 @@ sd_hdr_bad:
     bne sd_close_ret
 .endif
 sd_ver_ok:
-    mov d0,(20,sp)
+    mov d0,(20,sp)                      /* version (3 or 4) */
     movhu (6,a2),d0
     cmp 64,d0
 .ifdef DIAG_MODE
@@ -648,7 +1107,7 @@ sd_ver_ok:
     bcs sd_close_ret
     cmp 32,d2
     bhi sd_close_ret
-    mov d2,(24,sp)
+    mov d2,(24,sp)                      /* file_num_looks (1..32) */
     mov d2,d0
     asl 6,d0
     mov (12,a2),d1
@@ -656,104 +1115,48 @@ sd_ver_ok:
     bne sd_close_ret
 .endif
 
-    cmp 3,d2
+    cmp 30,d2
     bls sd_k_ok
-    mov 3,d2
+    mov 30,d2
 sd_k_ok:
-    mov d2,(12,sp)
+    mov d2,(12,sp)                      /* num_looks = min(file_num_looks, 30) */
+    clr d0
+    mov d0,(16,sp)                      /* any_valid = 0 */
 
-    mov d2,d1
-    asl 6,d1
+    /* Stream & parse v3 records (i = 0..num_looks-1) -> P + 448 + i*48 */
+    clr d2
+sd_v3_loop:
+    mov (12,sp),d0
+    cmp d0,d2
+    bcc sd_v3_done
+
     mov (4,sp),a0
-    add 256,a0
+    add 1920,a0
     mov 1,d0
+    mov 64,d1
     mov (8,sp),a1
     call stock_fread,[d2,d3,a2,a3],24
-    mov (12,sp),d1
-    asl 6,d1
-    cmp d1,d0
+    cmp 64,d0
 .ifdef DIAG_MODE
-    beq sd_v3_read_ok
+    beq sd_v3_rec_ok
     mov 6,d0
     mov d0,(28,sp)
     jmp sd_close_ret
-sd_v3_read_ok:
+sd_v3_rec_ok:
 .else
     bne sd_close_ret
 .endif
 
-    mov (20,sp),d0
-    cmp 4,d0
-    bne sd_close_now
-    mov (24,sp),d0
-    asl 6,d0
-    add 64,d0
-    mov (8,sp),a0
-    mov 2,d1
-    call stock_fseek,[d2,d3,a2,a3],20
-.ifdef DIAG_MODE
-    movhu d0,(92,sp)                    /* diag[13] low = fseek ret */
-    cmp 0,d0
-    beq sd_fseek_ok
-    mov 7,d0
-    mov d0,(28,sp)
-    jmp sd_close_ret
-sd_fseek_ok:
-.else
-    cmp 0,d0
-    bne sd_close_ret
-.endif
-    mov (12,sp),d1
-    asl 4,d1
-    mov (4,sp),a0
-    add 512,a0
-    mov 1,d0
-    mov (8,sp),a1
-    call stock_fread,[d2,d3,a2,a3],24
-.ifdef DIAG_MODE
-    movhu d0,(94,sp)                    /* diag[13] high = ext_read */
-    mov (12,sp),d1
-    asl 4,d1
-    cmp d1,d0
-    beq sd_close_now
-    mov 8,d0
-    mov d0,(28,sp)
-    jmp sd_close_ret
-.else
-    mov (12,sp),d1
-    asl 4,d1
-    cmp d1,d0
-    bne sd_close_ret
-.endif
-
-sd_close_now:
-    mov (8,sp),a0
-    call stock_fclose,[d2,a2,a3],16
-    clr d0
-    mov d0,(8,sp)
-
-    clr d0
-    mov d0,(16,sp)
-    clr d2
-sd_parse_loop:
-    mov (12,sp),d0
-    cmp d0,d2
-    bcc sd_parse_done
-
-    mov d2,d0
-    asl 6,d0
     mov (4,sp),a2
-    add 256,a2
-    add d0,a2
+    add 1920,a2
     mov d2,d0
     mov d0,d1
     asl 5,d0
     asl 4,d1
     add d1,d0
     mov (4,sp),a3
-    add 16,a3
+    add 448,a3
     add d0,a3
-
     clr d3
 
     /* 1. Grain (+24, 1..3) */
@@ -819,18 +1222,110 @@ sd_chk_split:
     movbu d0,(5,a3)
     or d0,d1
     cmp 0,d1
-    beq sd_chk_v4
+    beq sd_v3_name
     or 4,d3
 
-sd_chk_v4:
+sd_v3_name:
+    movbu d3,(a3)
+    mov (16,sp),d0
+    or d3,d0
+    mov d0,(16,sp)
+
+    /* Copy & right-trim up to 12 printable ASCII name chars from +48..+59 -> dst+32..+44 */
+    mov a2,a0
+    add 48,a0
+    mov a3,a1
+    add 32,a1
+    mov a1,a2                           /* a2 = last non-space write end (start = dst+32) */
+    mov 12,d1
+sd_ncp:
+    movbu (a0),d0
+    cmp 32,d0
+    bcs sd_ncp_end
+    cmp 127,d0
+    bcc sd_ncp_end
+    movbu d0,(a1)
+    inc a1
+    inc a0
+    cmp 32,d0
+    beq sd_ncp_sp
+    mov a1,a2
+sd_ncp_sp:
+    add -1,d1
+    bne sd_ncp
+sd_ncp_end:
+    clr d0
+    movbu d0,(a2)                       /* NUL-terminate right after last non-space */
+    movbu (32,a3),d0
+    cmp 0,d0
+    beq sd_v3_next
+    mov (16,sp),d0
+    or 64,d0                            /* any_name bit 6 in any_valid */
+    mov d0,(16,sp)
+
+sd_v3_next:
+    inc d2
+    bra sd_v3_loop
+
+sd_v3_done:
     mov (20,sp),d0
     cmp 4,d0
-    bne sd_slot_commit
-    mov d2,d0
-    asl 4,d0
+    bne sd_close_now
+
+    mov (24,sp),d0
+    asl 6,d0
+    add 64,d0
+    mov (8,sp),a0
+    mov 2,d1
+    call stock_fseek,[d2,d3,a2,a3],20
+.ifdef DIAG_MODE
+    movhu d0,(92,sp)                    /* diag[13] low = fseek ret */
+    cmp 0,d0
+    beq sd_fseek_ok
+    mov 7,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+sd_fseek_ok:
+.else
+    cmp 0,d0
+    bne sd_close_ret
+.endif
+
+    /* Stream & parse v4 ext records (i = 0..num_looks-1) into P + 448 + i*48 */
+    clr d2
+sd_v4_loop:
+    mov (12,sp),d0
+    cmp d0,d2
+    bcc sd_close_now
+
+    mov (4,sp),a0
+    add 1984,a0
+    mov 1,d0
+    mov 16,d1
+    mov (8,sp),a1
+    call stock_fread,[d2,d3,a2,a3],24
+    cmp 16,d0
+.ifdef DIAG_MODE
+    beq sd_v4_rec_ok
+    mov 8,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+sd_v4_rec_ok:
+.else
+    bne sd_close_ret
+.endif
+
     mov (4,sp),a2
-    add 512,a2
-    add d0,a2
+    add 1984,a2
+    mov d2,d0
+    mov d0,d1
+    asl 5,d0
+    asl 4,d1
+    add d1,d0
+    mov (4,sp),a3
+    add 448,a3
+    add d0,a3
+    movbu (a3),d3                       /* preserve v3 flags */
 
     /* 5. Base Curve (1..7) */
     movbu (a2),d0
@@ -851,9 +1346,9 @@ sd_mat_chk:
     movbu (a0),d0
     extb d0
     cmp -64,d0
-    blt sd_slot_commit
+    blt sd_v4_commit
     cmp 64,d0
-    bgt sd_slot_commit
+    bgt sd_v4_commit
     cmp 0,d0
     beq sd_mat_zero
     mov 1,a1
@@ -862,9 +1357,8 @@ sd_mat_zero:
     add -1,d1
     bne sd_mat_chk
     cmp 0,a1
-    beq sd_slot_commit
+    beq sd_v4_commit
 
-    /* Expand 3 rows via tight loop over (off1, off2, dst_off): row0=(1,2,12), row1=(3,4,18), row2=(5,6,24) */
     movbu (1,a2),d0
     extb d0
     add d0,d0
@@ -905,15 +1399,20 @@ sd_mat_zero:
     movhu d1,(28,a3)
     or 1,d3
 
-sd_slot_commit:
+sd_v4_commit:
     movbu d3,(a3)
     mov (16,sp),d0
     or d3,d0
     mov d0,(16,sp)
     inc d2
-    bra sd_parse_loop
+    bra sd_v4_loop
 
-sd_parse_done:
+sd_close_now:
+    mov (8,sp),a0
+    call stock_fclose,[d2,a2,a3],16
+    clr d0
+    mov d0,(8,sp)
+
     mov (16,sp),d0
     cmp 0,d0
 .ifdef DIAG_MODE
@@ -922,15 +1421,28 @@ sd_parse_done:
     mov d0,(28,sp)
     bra sd_free_ret
 sd_commit_ok:
-    mov (16,sp),d0
 .else
     beq sd_free_ret
 .endif
 
-    mov (4,sp),a2
-    movbu d0,(4,a2)
-    mov (12,sp),d0
-    movbu d0,(5,a2)
+    mov (4,sp),a2                       /* a2 = P */
+    mov (12,sp),d0                      /* num_looks (1..30) */
+    movbu d0,(6,a2)
+    /* num_banks = ceil(num_looks / 3) without div */
+    add 2,d0
+    clr d1
+sd_div3:
+    cmp 3,d0
+    bcs sd_div3_done
+    add -3,d0
+    inc d1
+    bra sd_div3
+sd_div3_done:
+    movbu d1,(7,a2)
+
+    clr d0                              /* activate bank 0 */
+    call bank_activate,[d2,d3,a2,a3],20
+
     mov 0x32564443,d0                   /* 'CDV2' */
     mov d0,(a2)
 
@@ -966,7 +1478,7 @@ sd_diag_dump:
     mov (16,sp),d1
     asl 16,d1
     or d1,d0
-    mov d0,(96,sp)                      /* diag[14] = (valid_mask<<16)|handle */
+    mov d0,(96,sp)                      /* diag[14] = (any_valid<<16)|handle */
 
     mov 912,d0
     call stock_live_get,[],4
@@ -1020,6 +1532,11 @@ sd_ret:
 sd_ret:
     ret [d2,d3,a2,a3],44
 .endif
+
+/* ==================== 5. SEC 8 SLOT LOOKUP + PIXEL FX ==================== */
+
+.section .cad_code,"ax"
+.global get_color_slot, mix_apply, curve_apply, wl_apply, grain_mod
 
 .balign 4
 get_color_slot:

@@ -52,13 +52,20 @@ SECTION_RULES = [
     (".csel_hook",      0x604FB880, 0x604FB887, "hook",      "a00cc905cc9400"),
     (".c11_jtbl",       0x606280AC, 0x606280B0, "hook_data", "a8a54e60"),
     (".wl_fast_jtbl",   0x60626B5C, 0x60626B60, "hook_data", "014c4c60"),
+    (".exif_hook",      0x6054EDEF, 0x6054EDF6, "hook",      "ddff62b2ffc00c"),
+    (".sdk_api_kill",   0x6097FB20, 0x6097FB24, "hook_data", "f6aa6f60"),
+    (".key_hook",       0x60BB0824, 0x60BB082B, "hook",      "43049f009e0cad"),
+    (".str_hook",       0x60BCB228, 0x60BCB23E, "hook",      "82cd160000001454fcdc6c886161f3801e56f388df80"),
     (".split_tramp",    0x601CAA08, 0x601CAA50, "ff_code",   None),
     (".curve_tramp",    0x601CAFB8, 0x601CB000, "ff_code",   None),
     (".wl_tramp",       0x60427C34, 0x60427C70, "ff_code",   None),
     (".wb_c11_tramp",   0x60427E78, 0x60427ED0, "ff_code",   None),
-    (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code",   None),
+    (".sd_trampoline",  0x60427FB0, 0x60427FE4, "ff_code",   None),
+    (".exif_tramp",     0x60427FE4, 0x60428000, "ff_code",   None),
     (".csel_tramp",     0x6069B26C, 0x6069B2B0, "ff_code",   None),
     (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code",   None),
+    (".sec4_v04",       0x60987100, 0x609877BC, "dead_code", None),
+    (".sec4_v04b",      0x609877E0, 0x60987C80, "dead_code", None),
     (".wb_stub",        0x610F1E58, 0x610F2000, "ff_code",   None),
     (".cad_code",       0x6115B020, 0x6115B800, "ff_code",   None),
 ]
@@ -259,11 +266,15 @@ def main() -> None:
             assert size == len(exp), f"Hook {name} size {size} != expected {len(exp)}"
             assert cur_hsl == exp, f"HSL main bytes mismatch at {name} (0x{vma:08x}): got {cur_hsl.hex()}, expect {exp.hex()}"
             assert cur_stock == exp, f"Stock main bytes mismatch at {name} (0x{vma:08x})"
+        elif mode == "dead_code":
+            # Dead Sec-4 sdk-api table region: verify intact 16-B stock guards before/after
+            assert orig_hsl_main[off - 16 : off] == stock_main[off - 16 : off], f"Pre-guard modified before {name}"
+            assert orig_hsl_main[off + size : off + size + 16] == stock_main[off + size : off + size + 16], f"Post-guard modified after {name}"
         else:
             assert all(b == 0xFF for b in cur_hsl), f"Target region {name} (0x{vma:08x}..0x{end_vma:08x}) is NOT free 0xFF in HSL main!"
             assert all(b == 0xFF for b in cur_stock), f"Target region {name} is NOT free 0xFF in stock main!"
 
-        if mode in ("hook", "ff_code"):
+        if mode in ("hook", "ff_code", "dead_code"):
             audit_code_section(name, vma, sec_bytes, asm_dir)
 
         main_buf[off : off + size] = sec_bytes
@@ -296,23 +307,47 @@ def main() -> None:
         for site in WB_SITES:
             off = site - BASE
             assert patched_main[off : off + 7] == stock_main[off : off + 7], f"--no-wb modified WB site 0x{site:08x}"
-    # Strict section-order audit: every Sec 2/3 hook target & trampoline must reside in Sec <= caller's section!
-    sec45_lo, sec45_hi = 0x606B4800 - BASE, 0x61010000 - BASE
-    assert patched_main[sec45_lo:sec45_hi] == orig_hsl_main[sec45_lo:sec45_hi], "Unexpected modification inside Sec 4 or Sec 5!"
+    # Exhaustive Sec 4/5 containment + section-order + branch-target audit
+    allowed_ranges = [(vma, vma + sections_meta[name]["bytes"]) for name, vma, _, _, _ in SECTION_RULES]
+    for off in range(0x606B4800 - BASE, 0x61010000 - BASE):
+        if patched_main[off] != orig_hsl_main[off]:
+            addr = BASE + off
+            assert any(lo <= addr < hi for lo, hi in allowed_ranges), (
+                f"Unexpected modification inside Sec 4/5 at 0x{addr:08x}"
+            )
     hook_target_pairs = [
-        (".sd_hook",    0x602ED5FB, 0x60427FB0),
-        (".mix_hook",   0x604F4649, 0x6069B7BC),
-        (".curve_hook", 0x604F609D, 0x601CAFB8),
-        (".split_hook", 0x604F62D7, 0x601CAA08),
-        (".wl_hook",      0x604C58A0, 0x60427C34),
-        (".wl_fast_jtbl", 0x60626B5C, struct.unpack_from("<I", patched_main, 0x60626B5C - BASE)[0]),
-        (".csel_hook",    0x604FB880, 0x6069B26C),
-        (".c11_jtbl",   0x606280AC, struct.unpack_from("<I", patched_main, 0x606280AC - BASE)[0]),
+        (".sd_hook",     0x602ED5FB, 0x60427FB0),
+        (".mix_hook",    0x604F4649, 0x6069B7BC),
+        (".curve_hook",  0x604F609D, 0x601CAFB8),
+        (".split_hook",  0x604F62D7, 0x601CAA08),
+        (".wl_hook",     0x604C58A0, 0x60427C34),
+        (".wl_fast_jtbl",0x60626B5C, struct.unpack_from("<I", patched_main, 0x60626B5C - BASE)[0]),
+        (".csel_hook",   0x604FB880, 0x6069B26C),
+        (".c11_jtbl",    0x606280AC, struct.unpack_from("<I", patched_main, 0x606280AC - BASE)[0]),
+        (".exif_hook",   0x6054EDEF, 0x60427FE4),
+        (".key_hook",    0x60BB0824, 0x60987100),
+        (".str_hook",    0x60BCB228, 0x60987100),
     ]
     for hname, haddr, taddr in hook_target_pairs:
         assert section_of(taddr) <= section_of(haddr), (
             f"Section-order violation: {hname} (Sec {section_of(haddr)}) -> 0x{taddr:08x} (Sec {section_of(taddr)})"
         )
+    # Verify zero rel16/rel32 branches from outside land inside Sec-4 caves or mid-hook bodies
+    for bad_lo, bad_hi, label in [
+        (0x609870F0, 0x609877CC, "sec4_v04+guards"),
+        (0x609877D0, 0x60987C90, "sec4_v04b+guards"),
+        (0x60BB0825, 0x60BB082B, "key_hook body"),
+        (0x60BCB229, 0x60BCB23E, "str_hook body"),
+    ]:
+        for i in range(0, len(orig_hsl_main) - 6):
+            op = orig_hsl_main[i]
+            pc = BASE + i
+            if op in (0xCC, 0xCD):
+                t = pc + struct.unpack_from("<h", orig_hsl_main, i + 1)[0]
+                assert not (bad_lo <= t < bad_hi), f"Stock branch at 0x{pc:08x} lands in {label} (0x{t:08x})"
+            elif op in (0xDC, 0xDD):
+                t = pc + struct.unpack_from("<i", orig_hsl_main, i + 1)[0]
+                assert not (bad_lo <= t < bad_hi), f"Stock branch at 0x{pc:08x} lands in {label} (0x{t:08x})"
     changed_vs_hsl = sum(1 for a, b in zip(orig_hsl_main, patched_main) if a != b)
     changed_vs_stock = sum(1 for a, b in zip(stock_main, patched_main) if a != b)
 
@@ -338,10 +373,10 @@ def main() -> None:
 
     if args.diag:
         prefix = "caduceus_penf_v01_nowb_diag" if args.no_wb else "caduceus_penf_v01_diag"
-        ver_str = "v0.3.2-diag-nowb" if args.no_wb else "v0.3.2-diag"
+        ver_str = "v0.4-diag-nowb" if args.no_wb else "v0.4-diag"
     else:
         prefix = "caduceus_penf_v01_nowb" if args.no_wb else "caduceus_penf_v01"
-        ver_str = "v0.3.3-safe-nowb" if args.no_wb else "v0.3.3-alpha"
+        ver_str = "v0.4-safe-nowb" if args.no_wb else "v0.4-alpha"
     p_main_osd = out_dir / f"{prefix}_main_osd.pkg.bin"
     p_main_only = out_dir / f"{prefix}_main_only.pkg.bin"
     p_restore = out_dir / "restore_stock_main_osd.pkg.bin"

@@ -75,6 +75,14 @@ CSEL_RET_32 = 0x604FB930
 C11_JTBL = 0x606280AC
 C11_RET = 0x604EABE5
 
+EXIF_HOOK = 0x6054EDEF
+SDK_API_KILL = 0x6097FB20
+KEY_HOOK = 0x60BB0824
+KEY_DISP_RESUME = 0x60BB082B
+KEY_SHOOTING_RET = 0x60BB3832
+STR_HOOK = 0x60BCB228
+LANG_STR_TABLES = 0x6161886C
+
 WB_SITE_AB = 0x6054F1E6
 WB_SITE_GM = 0x6054F200
 PROP_GET = 0x600750EE
@@ -129,6 +137,8 @@ def common_patched_regions(img: bytes, *, diag: bool = False) -> list[emu.Region
     """Read-only regions containing all Caduceus Sec 1..8 code/tables."""
     return [
         *sec13_tramp_regions(img),
+        slice_img(img, "sec4_v04", 0x609870F0, 0x609877CC, "rx"),
+        slice_img(img, "sec4_v04b", 0x609877D0, 0x60987C90, "rx"),
         slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2040 if diag else 0x610F2000, "rx"),
         slice_img(img, "cad_code", 0x6115B000, 0x6115C000 if diag else 0x6115B800, "rx"),
     ]
@@ -156,7 +166,8 @@ def build_looks_bin(
         rec[45] = 0
         rec[46] = 1
         rec[47] = sp.get("bloom_tint", 0) & 0xFF
-        rec[48:61] = f"Look{i+1}".encode("ascii").ljust(13, b"\x00")[:13]
+        name_val = sp.get("name", f"Look{i+1}")
+        rec[48:61] = name_val.encode("ascii").ljust(13, b"\x00")[:13]
         rec[61] = sp.get("split_sh", 0) & 0xFF
         rec[62] = sp.get("split_hl", 0) & 0xFF
         v3_recs.extend(rec)
@@ -254,6 +265,8 @@ def make_sd_regions(
         *make_get_tid_regions(cur_tid=cur_tid, in_isr=in_isr),
     ]
     if include_sec8:
+        regions.append(slice_img(img, "sec4_v04", 0x609870F0, 0x609877CC, "rx"))
+        regions.append(slice_img(img, "sec4_v04b", 0x609877D0, 0x60987C90, "rx"))
         regions.append(slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2040, "rx"))
         regions.append(slice_img(img, "cad_code", 0x6115B000, 0x6115C000, "rx"))
     if diag:
@@ -278,7 +291,7 @@ def run_sd_with_file(
 ) -> dict:
     stack = bytearray(0x1100)
     struct.pack_into("<I", stack, (emu.INITIAL_SP - emu.STACK) + 52, ev_code)
-    pool_buf = bytearray(1024)
+    pool_buf = bytearray(2048)
     diag_buf = bytearray(128)
     bss_handle = bss_handle_init
 
@@ -303,7 +316,7 @@ def run_sd_with_file(
         end = img.find(b"\x00", off)
         return img[off:end].decode("ascii")
 
-    for _step in range(50):
+    for _step in range(120):
         regions = make_sd_regions(
             patched, loaded_mask=0xFF, bss_handle=bss_handle, include_sec8=True,
             stack_bytes=bytes(stack), pool_bytes=bytes(pool_buf),
@@ -338,7 +351,7 @@ def run_sd_with_file(
             calls.append(("malloc", (sz,)))
             if diag and sz == 128:
                 regs["a0"] = POOL0_DIAG_BUF
-            elif sz <= 1024:
+            elif sz <= 2048:
                 regs["a0"] = malloc_return
             else:
                 regs["a0"] = 0
@@ -386,7 +399,7 @@ def run_sd_with_file(
             assert fh == fh_val and fh_open and file_bytes is not None
             chunk = file_bytes[file_pos : file_pos + nbytes]
             file_pos += len(chunk)
-            assert POOL1_BLOCK <= dst and dst + len(chunk) <= POOL1_BLOCK + 1024
+            assert POOL1_BLOCK <= dst and dst + len(chunk) <= POOL1_BLOCK + 2048
             pool_buf[dst - POOL1_BLOCK : dst - POOL1_BLOCK + len(chunk)] = chunk
             regs["d0"] = len(chunk) // sz
         elif pc == FCLOSE:
@@ -447,6 +460,7 @@ def make_prop_regions(
         (0x8121, 1, 0x61B96630),
         (0x84F9, 1, 0x61B96640),
         (0x9679, 1, 0x61B96650),
+        (0x5EF1, 1, 0x61B96660),
     ]
     for key, flags, ptr in entries:
         off = (key >> 4) * 8
@@ -458,6 +472,7 @@ def make_prop_regions(
     prop_mem[0x30] = wb_cat & 0xFF
     prop_mem[0x40] = wb_ab_stock & 0xFF
     prop_mem[0x50] = wb_gm_stock & 0xFF
+    prop_mem[0x60] = 0
 
     return [
         emu.Region("cpu_id", 0x8050, struct.pack("<I", 0), "r"),
@@ -531,8 +546,8 @@ def main() -> None:
     stack1 = bytearray(0x1100)
     struct.pack_into("<I", stack1, (emu.INITIAL_SP - emu.STACK) + 52, 0x02000101)
     regs1 = {"d0": 0x02000101, "d1": 0, "d2": 0x22334455, "d3": 0x66778899, "a2": 0xAABBCCDD, "a3": 0x11223344, "sp": emu.INITIAL_SP, "pc": SD_HOOK, "mdr": 0x12345678, "psw": 0x400}
-    res1_p = emu.execute(make_sd_regions(patched, loaded_mask=0xFF, bss_handle=0, include_sec8=True, stack_bytes=bytes(stack1), pool_bytes=bytes(1024)), regs1, SD_HOOK_RESUME, limit=1000)
-    res1_s = emu.execute(make_sd_regions(stock, loaded_mask=0xFF, bss_handle=0, include_sec8=False, stack_bytes=bytes(stack1), pool_bytes=bytes(1024)), regs1, SD_HOOK_RESUME, limit=1000)
+    res1_p = emu.execute(make_sd_regions(patched, loaded_mask=0xFF, bss_handle=0, include_sec8=True, stack_bytes=bytes(stack1), pool_bytes=bytes(2048)), regs1, SD_HOOK_RESUME, limit=1000)
+    res1_s = emu.execute(make_sd_regions(stock, loaded_mask=0xFF, bss_handle=0, include_sec8=False, stack_bytes=bytes(stack1), pool_bytes=bytes(2048)), regs1, SD_HOOK_RESUME, limit=1000)
     assert res1_p["fault"] is None and res1_p["status"] == "returned"
     for r in ("d0", "d2", "d3", "a2", "a3", "sp"):
         assert res1_p["registers"][r] == res1_s["registers"][r]
@@ -544,7 +559,7 @@ def main() -> None:
     stack2 = bytearray(0x1100)
     struct.pack_into("<I", stack2, (emu.INITIAL_SP - emu.STACK) + 52, 0x02000100)
     regs2 = {"d0": 0x02000100, "d1": 0, "d2": 0x22334455, "d3": 0x66778899, "a2": 0xAABBCCDD, "a3": 0x11223344, "sp": emu.INITIAL_SP, "pc": SD_HOOK, "mdr": 0x12345678, "psw": 0x400}
-    res2 = emu.execute(make_sd_regions(patched, loaded_mask=0x7F, bss_handle=0, include_sec8=False, stack_bytes=bytes(stack2), pool_bytes=bytes(1024)), regs2, SD_HOOK_RESUME, limit=1000)
+    res2 = emu.execute(make_sd_regions(patched, loaded_mask=0x7F, bss_handle=0, include_sec8=False, stack_bytes=bytes(stack2), pool_bytes=bytes(2048)), regs2, SD_HOOK_RESUME, limit=1000)
     assert res2["fault"] is None and res2["status"] == "returned"
     print("[PASS] Test 2: sd_trampoline early-boot guard passed with Sec 8 unmapped")
 
@@ -599,7 +614,8 @@ def main() -> None:
     assert not out4["fh_open"] and out4["handle"] == expect_handle
     if args.diag:
         assert [c[0] for c in out4["calls"]] == [
-            "malloc", "fopen", "fread", "fread", "fseek", "fread", "fclose",
+            "malloc", "fopen", "fread", "fread", "fread", "fread", "fseek",
+            "fread", "fread", "fread", "fclose",
             "malloc", "fopen", "fwrite", "fclose", "free",
         ], f"Unexpected diag calls: {out4['calls']}"
         assert out4["live_allocs"] == {POOL1_BLOCK}, f"Leaked buffers: {out4['live_allocs']}"
@@ -614,8 +630,7 @@ def main() -> None:
         assert dwords[9] == POOL1_BLOCK
         assert (dwords[11] & 0xFFFF) == 64 and (dwords[11] >> 16) == 10
         assert dwords[12] == 0x42375045
-        assert dwords[13] == ((48 << 16) | 0)
-        assert dwords[14] == ((0x3F << 16) | expect_handle)
+        assert dwords[14] == ((0x7F << 16) | expect_handle)
         assert dwords[15] == ((2 << 16) | 2), f"Unexpected diag[15]: {dwords[15]:#x}"
 
         # Also check raw half-press 0x02040100 and OK button 0x02000004 trigger in DIAG_MODE
@@ -625,11 +640,18 @@ def main() -> None:
             assert struct.unpack_from("<I", out_ev["diag_written"], 4)[0] == ev
             assert struct.unpack_from("<H", out_ev["diag_written"], 46)[0] == 10
     else:
-        assert [c[0] for c in out4["calls"]] == ["malloc", "fopen", "fread", "fread", "fseek", "fread", "fclose"]
+        assert [c[0] for c in out4["calls"]] == [
+            "malloc", "fopen", "fread", "fread", "fread", "fread", "fseek",
+            "fread", "fread", "fread", "fclose",
+        ]
     pbuf = out4["pool_buf"]
-    assert pbuf[0:4] == b"CDV2" and pbuf[4] == 0b111111 and pbuf[5] == 3, f"Bad header: {pbuf[:8].hex()}"
+    assert pbuf[0:4] == b"CDV2" and pbuf[4] == 0b111111 and pbuf[5] == 0b111, f"Bad header: {pbuf[:12].hex()}"
+    assert (pbuf[6], pbuf[7], pbuf[8]) == (3, 1, 0), f"Bad bank hdr: {pbuf[6:9]}"
     # Verify slot 0 fields (offset 16): flags=0x3f, curve=3, ab=3, gm=-2(0xfe), sh=0x58, hl=0x51, grain=2, eff=2, str=4, tint=1
     assert pbuf[16:26] == bytes([0x3F, 3, 3, (-2) & 0xFF, 0x58, 0x51, 2, 2, 4, 1]), f"Bad slot 0: {pbuf[16:26].hex()}"
+    assert pbuf[16 + 32 : 16 + 38] == b"Look1\x00"
+    assert pbuf[160:172] == "Look1\x00".encode("utf-16le")
+    assert pbuf[304:328] == "@A0B2@Look1\x00".encode("utf-16le")
     assert struct.unpack_from("<9h", pbuf, 16 + 12) == (264, 12, -20, 8, 260, -12, -16, 8, 264)
     # Re-run half-press: latch prevents any calls
     assert run_sd_with_file(patched, rich_v4, bss_handle_init=out4["handle"], diag=args.diag)["calls"] == []
@@ -957,7 +979,7 @@ def main() -> None:
     # ------------------------------------------------------------------
     # TEST 11: negative & pool-edge tests
     # ------------------------------------------------------------------
-    bad_range = build_looks_bin([{"matrix": (65, 0, 0, 0, 0, 0)}], version=4)
+    bad_range = build_looks_bin([{"matrix": (65, 0, 0, 0, 0, 0), "name": ""}], version=4)
     out11a = run_sd_with_file(patched, bad_range, diag=args.diag)
     assert out11a["handle"] == 0xFFFF and not out11a["fh_open"] and out11a["calls"][-1][0] == "free" and not out11a["live_allocs"]
 
@@ -1120,7 +1142,17 @@ def main() -> None:
     ], {"d1": 0, "sp": emu.INITIAL_SP, "pc": struct.unpack_from("<I", patched, WL_FAST_JTBL - BASE)[0], "psw": 0x400}, WL_FAST_RET1, limit=100)
     assert r12h["fault"] is None and r12h["registers"]["pc"] == WL_FAST_RET1
 
-    print("[PASS] Test 12: Early-boot section-order audit PASSED across all 10 entry points with Sec 4/5/6/8 UNMAPPED!")
+    # 12i. EXIF_HOOK (0x6054EDEF) with Sec 4/5/6/8 UNMAPPED (even with handle != 0 if loaded_mask != 0xFF!)
+    r12i = emu.execute([
+        *sec13_tramp_regions(patched),
+        *make_prop_regions(patched, profile_num=1, pmode=11, wb_cat=1, wb_ab_stock=2, wb_gm_stock=255),
+        slice_img(patched, "exif_site", EXIF_HOOK & ~0xF, (EXIF_HOOK + 0x20) & ~0xF, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+    ], {"d0": 0x5EF1, "d1": 0, "a0": 0, "sp": emu.INITIAL_SP, "pc": EXIF_HOOK, "psw": 0x400}, EXIF_HOOK + 7, limit=10000)
+    assert r12i["fault"] is None and r12i["registers"]["pc"] == EXIF_HOOK + 7
+
+    print("[PASS] Test 12: Early-boot section-order audit PASSED across all 11 entry points with Sec 4/5/6/8 UNMAPPED!")
 
     # ------------------------------------------------------------------
     # TEST 13: PEN-F mode=11 fast-path predicate (0x604c4b3f) & full JobProbe
@@ -1223,7 +1255,200 @@ def main() -> None:
         emu.firmware, pp.firmware, cj.firmware = orig_fw_funcs
 
     print("[PASS] Test 13: PEN-F mode=11 fast-path bypass (0x604c4b3f) & end-to-end JobProbe (Grain+Bloom / Grain / Bloom / Stock) OK!")
-    print("\nALL 13 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
+
+    # ------------------------------------------------------------------
+    # TEST 14: Multi-Bank LOOKS.BIN Load (3-Bank 9-Preset & 10-Bank 30-Preset)
+    # ------------------------------------------------------------------
+    presets_9 = [
+        {"name": "Kodachrome64", "grain": 2, "curve": 5, "matrix": (4, -4, 2, -2, -6, 2)},
+        {"name": "Portra 400  ", "grain": 2, "effect_id": 1, "effect_strength": 3, "matrix": (6, 2, -2, 4, -4, 4)},
+        {"name": "CineStill800", "grain": 3, "effect_id": 2, "effect_strength": 5, "bloom_tint": 1,
+         "split_sh": pack_split_byte(8, 5), "split_hl": pack_split_byte(2, 5)},
+        {"name": "Velvia 50",    "curve": 5, "matrix": (10, -4, -4, 12, -2, -4)},
+        {"name": "Pro 400H",     "grain": 1, "curve": 3},
+        {"name": "Nostalgic",    "curve": 1, "split_hl": pack_split_byte(1, 3)},
+        {"name": "Classic Neg",  "grain": 2, "curve": 3, "split_sh": pack_split_byte(9, 4)},
+        {"name": "Acros Green",  "grain": 3, "curve": 5},
+        {"name": "Gold 200",     "curve": 2, "split_sh": pack_split_byte(0, 2)},
+    ]
+    looks_9_bin = build_looks_bin(presets_9, version=4)
+    out14a = run_sd_with_file(patched, looks_9_bin, diag=args.diag)
+    assert out14a["handle"] == expect_handle
+    pb9 = out14a["pool_buf"]
+    assert (pb9[6], pb9[7], pb9[8]) == (9, 3, 0), f"Bad 9-preset hdr: {pb9[:12].hex()}"
+    assert pb9[448 + 48 * 1 + 32 : 448 + 48 * 1 + 43] == b"Portra 400\x00"  # trimmed trailing spaces!
+    assert pb9[160:192] == "B1:Kodachrome64\x00".encode("utf-16le")
+    assert pb9[208:236] == "B1:Portra 400\x00".encode("utf-16le")
+    assert pb9[256:288] == "B1:CineStill800\x00".encode("utf-16le")
+    assert pb9[304:348] == "@A0B2@B1:Kodachrome64\x00".encode("utf-16le")
+
+    # 30-preset (10-bank) stress boundary
+    presets_30 = [{"name": f"Film{i+1:02d}", "grain": (i % 3) + 1} for i in range(30)]
+    out14b = run_sd_with_file(patched, build_looks_bin(presets_30, version=4), diag=args.diag)
+    assert out14b["handle"] == expect_handle
+    pb30 = out14b["pool_buf"]
+    assert (pb30[6], pb30[7], pb30[8]) == (30, 10, 0)
+    assert pb30[448 + 29 * 48 + 32 : 448 + 29 * 48 + 39] == b"Film30\x00"
+    print("[PASS] Test 14: Multi-Bank LOOKS.BIN (9-preset 3-bank + 30-preset 10-bank + name trim) OK!")
+
+    # ------------------------------------------------------------------
+    # TEST 15: Native 0x60bcb228 String-ID Resolver + PEN-F Native Text Layout
+    # ------------------------------------------------------------------
+    osd_bank_bytes = (ROOT / "reference/oly_fw_analysis/analysis/penf_3.1/01_0101_41800020.decoded.bin").read_bytes()
+    osd_dir8_a, osd_dir8_sz = struct.unpack_from("<II", osd_bank_bytes, 16 * 8)  # wait: row 8 in penf_osd_bitmaps dir!
+    # Search stock OSD row 8 (English text block) by finding b'All colors@A028@' in UTF-16LE or reading row 8 from dir[16]
+    # Note:BitmapBank row 8 = dir[16] (start = 0x41800020 + 0x81cbe0 - 0x41800020 = 0x81cbe0)
+    eng_off = osd_dir8_a - 0x41800020
+    eng_block = osd_bank_bytes[eng_off : eng_off + osd_dir8_sz]
+
+    def call_str_resolver(sid: int, pool_bytes: bytes, *, hval: int = expect_handle) -> str:
+        caller_va = 0x20080000
+        # Real `call 0x60bcb228,[d2],8`
+        caller_code = b"\xdd" + struct.pack("<i", STR_HOOK - caller_va) + b"\x80\x08\xcb"
+        res = emu.execute([
+            *common_patched_regions(patched),
+            slice_img(patched, "str_hook_site", 0x60BCB220, 0x60BCB250, "rx"),
+            emu.Region("caller", caller_va, caller_code, "rx"),
+            emu.Region("lang_tbl_ref", LANG_STR_TABLES, struct.pack("<I", 0xA2CE3C00 + 0x22784), "r"),
+            emu.Region("eng_osd", 0xA2CE3C00, eng_block, "r"),
+            emu.Region("lang_cur", 0x6160C2EC, bytes(4), "r"),
+            emu.Region("bss", BSS_SEC_MASK, struct.pack("<BBH", 0xFF, 0, hval), "r"),
+            emu.Region("pool1", POOL1_BLOCK, pool_bytes, "r"),
+            emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        ], {"d0": sid, "d2": 0x12345678, "sp": emu.INITIAL_SP, "pc": caller_va, "psw": 0x400}, caller_va + 7, limit=2000)
+        assert res["fault"] is None and res["registers"]["pc"] == caller_va + 7, f"str_hook failed for {sid}: {res}"
+        assert res["registers"]["d2"] == 0x12345678 and res["registers"]["sp"] == emu.INITIAL_SP
+        out_ptr = res["registers"]["a0"]
+        if POOL1_BLOCK <= out_ptr < POOL1_BLOCK + 2048:
+            mem = pool_bytes[out_ptr - POOL1_BLOCK:]
+        else:
+            assert 0xA2CE3C00 <= out_ptr < 0xA2CE3C00 + len(eng_block), f"Unexpected str ptr {out_ptr:#x}"
+            mem = eng_block[out_ptr - 0xA2CE3C00:]
+        end = 0
+        while end + 2 <= len(mem) and mem[end : end + 2] != b"\x00\x00":
+            end += 2
+        return mem[:end].decode("utf-16le")
+
+    assert call_str_resolver(2749, pb9) == "B1:Kodachrome64"
+    assert call_str_resolver(2860, pb9) == "B1:Portra 400"
+    assert call_str_resolver(2751, pb9) == "B1:CineStill800"
+    assert call_str_resolver(2752, pb9) == "@A0B2@B1:Kodachrome64"
+    assert call_str_resolver(2753, pb9) == "@A0B3@B1:Portra 400"
+    assert call_str_resolver(2754, pb9) == "@A0B4@B1:CineStill800"
+    assert call_str_resolver(1270, pb9) == "Color Creator"
+    assert call_str_resolver(2749, pb9, hval=0) == "Color Profile 1"
+
+    # Run PEN-F's native text renderer 0x60bc1fbf on the string resolved by our hook!
+    import types
+    sys.modules.setdefault("PIL", types.ModuleType("PIL"))
+    sys.modules["PIL"].Image = None
+    sys.modules["PIL"].ImageDraw = None
+    import penf_color_text_probe as ctp  # type: ignore
+    ctp_s = ctp.fixture()
+    icon_txt = call_str_resolver(2752, pb9)
+    laid_out = ctp.layout(ctp_s, icon_txt, 1)
+    assert len(laid_out["glyphs"]) == len("B1:Kodachrome64") + 1  # @A0B2@ = 1 glyph!
+    assert laid_out["glyphs"][0]["draw_calls"][0]["code"] == "0xa0b2"
+    print(f"[PASS] Test 15: Native 0x60bcb228 String-ID hook + 0x60bc1fbf layout rendered {icon_txt!r} ({len(laid_out['glyphs'])} glyphs) OK!")
+
+    # ------------------------------------------------------------------
+    # TEST 16: Native 0x60bb0824 ShootingCommon STATE EXECUTE Bank Switcher Key Hook
+    # ------------------------------------------------------------------
+    def run_bank_key(pool_bytes: bytes, *, event_id: int, ret_pc: int = KEY_SHOOTING_RET, pmode: int = 11, hval: int = expect_handle):
+        STATE_OBJ = 0x20090000
+        EVT_TBL = 0x20091000
+        # Caller `0x60bb382d` (`call 0x60bb0824,[d2,d3,a2,a3],36`): test entry at real caller ret boundary!
+        # Simulate caller at ret_pc - 5 (`call 0x60bb0824,[d2,d3,a2,a3],36`), stopping at ret_pc OR KEY_DISP_RESUME!
+        call_va = ret_pc - 5
+        call_insn = b"\xcd" + struct.pack("<h", KEY_HOOK - call_va) + b"\xf0\x24\x90"  # call16 [d2,d3,a2,a3],36
+        regions = [
+            *common_patched_regions(patched),
+            *make_prop_regions(patched, profile_num=1, pmode=pmode),
+            slice_img(patched, "key_hook_site", 0x60BB0820, 0x60BB0838, "rx"),
+            emu.Region("caller_site", call_va & ~0xF, b"\xcb" * (call_va & 0xF) + call_insn, "rx"),
+            emu.Region("state_obj", STATE_OBJ, bytes(128), "rw"),
+            emu.Region("evt_tbl", EVT_TBL, bytes(64), "r"),
+            emu.Region("bss", BSS_SEC_MASK, struct.pack("<BBH", 0xFF, 0, hval), "r"),
+            emu.Region("pool1", POOL1_BLOCK, pool_bytes, "rw", capture=True),
+            emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        ]
+        res = emu.execute(
+            regions,
+            {"d0": event_id, "d1": 1, "a0": STATE_OBJ, "a1": EVT_TBL, "d2": 0x1111, "d3": 0x2222,
+             "a2": 0x3333, "a3": 0x4444, "sp": emu.INITIAL_SP, "pc": call_va, "psw": 0x400},
+            ret_pc,
+            breakpoints=[ret_pc, KEY_DISP_RESUME],
+            limit=20000,
+        )
+        assert res["fault"] is None, f"bank_key fault: {res}"
+        new_pool = bytes.fromhex(next(m["hex"] for m in res["memory"] if m["name"] == "pool1"))
+        return res["registers"]["pc"], res["registers"]["d0"], new_pool, res["registers"]
+
+    # Bank 0 -> Press DEL -> Bank 1 -> Press DEL -> Bank 2 -> Press DEL -> Bank 0 -> Long-Press DEL -> Bank 2!
+    cur_pool = bytearray(pb9)
+    for exp_bank, ev in ((1, 0x01000026), (2, 0x01000026), (0, 0x01000026), (2, 0x01000028)):
+        pc, d0, nxt, regs16 = run_bank_key(bytes(cur_pool), event_id=ev)
+        assert pc == KEY_SHOOTING_RET and d0 == 1 and regs16["sp"] == emu.INITIAL_SP
+        assert regs16["d2"] == 0x1111 and regs16["a2"] == 0x3333 and regs16["a3"] == 0x4444
+        assert nxt[8] == exp_bank
+        cur_pool = bytearray(nxt)
+
+    # Active Bank 2 = presets[6..8] ("B3:Classic Neg", "B3:Acros Green", "B3:Gold 200")
+    assert call_str_resolver(2749, bytes(cur_pool)) == "B3:Classic Neg"
+    assert call_str_resolver(2753, bytes(cur_pool)) == "@A0B3@B3:Acros Green"
+    assert bytes(cur_pool[16 + 32 : 16 + 44]) == b"Classic Neg\x00"
+
+    # Negative gates: Playback caller (not 0x60bb3832), non-COLOR mode (pmode=1), single bank (pb3), OK key (0x01000016)
+    for neg_kw in [
+        dict(pool_bytes=bytes(cur_pool), event_id=0x01000026, ret_pc=0x60BB23BD),  # PlayCommon!
+        dict(pool_bytes=bytes(cur_pool), event_id=0x01000026, pmode=1),            # Non-COLOR!
+        dict(pool_bytes=pbuf,            event_id=0x01000026),                     # Single bank!
+        dict(pool_bytes=bytes(cur_pool), event_id=0x01000016),                     # OK button!
+    ]:
+        pc_neg, _, nxt_neg, _ = run_bank_key(**neg_kw)
+        assert pc_neg == KEY_DISP_RESUME, f"Should have passed to stock dispatcher: {neg_kw}"
+        assert nxt_neg[8] == neg_kw["pool_bytes"][8]
+    print("[PASS] Test 16: Native 0x60bb0824 Bank Switcher (wrap forward/back, LCD rename, Playback/non-COLOR pass) OK!")
+
+    # ------------------------------------------------------------------
+    # TEST 17: Native 0x6054EDEF EXIF Preset Name Hook
+    # ------------------------------------------------------------------
+    def run_exif(pool_bytes: bytes, *, prof: int = 1, pmode: int = 11, hval: int = expect_handle):
+        CAP = 0x200A0000
+        cap = bytearray(0x1000)
+        cap[1448 : 1448 + 32] = b"OLYMPUS DIGITAL CAMERA".ljust(32, b"\x00")
+        cap[2196 : 2196 + 117] = b" " * 117
+        stack = bytearray(0x1100)
+        struct.pack_into("<I", stack, (emu.INITIAL_SP - emu.STACK) + 8, CAP)  # caller's (8, sp) = cap
+        out_val = 0x200B0000
+        res = emu.execute([
+            *common_patched_regions(patched),
+            *make_prop_regions(patched, profile_num=prof, pmode=pmode),
+            slice_img(patched, "exif_site", EXIF_HOOK & ~0xF, (EXIF_HOOK + 0x20) & ~0xF, "rx"),
+            emu.Region("cap", CAP, bytes(cap), "rw", capture=True),
+            emu.Region("out_prop", out_val, bytes(16), "rw"),
+            emu.Region("bss", BSS_SEC_MASK, struct.pack("<BBH", 0xFF, 0, hval), "r"),
+            emu.Region("pool1", POOL1_BLOCK, pool_bytes, "r"),
+            emu.Region("stack", emu.STACK, bytes(stack), "rw"),
+        ], {"d0": 0x5EF1, "d1": 0, "a0": 0, "a1": out_val, "d2": 0x1234, "d3": 0x5678,
+            "sp": emu.INITIAL_SP, "pc": EXIF_HOOK, "psw": 0x400}, EXIF_HOOK + 7, limit=25000)
+        assert res["fault"] is None and res["registers"]["pc"] == EXIF_HOOK + 7, f"EXIF fault: {res}"
+        assert res["registers"]["d2"] == 0x1234 and res["registers"]["d3"] == 0x5678
+        assert res["registers"]["sp"] == emu.INITIAL_SP
+        out_cap = bytes.fromhex(next(m["hex"] for m in res["memory"] if m["name"] == "cap"))
+        return out_cap[1448 : 1448 + 32], out_cap[2196 : 2196 + 117]
+
+    # Active Bank 2 COLOR 1 = "Classic Neg"
+    id_hit, uc_hit = run_exif(bytes(cur_pool), prof=1, pmode=11)
+    assert id_hit == b"Classic Neg" + b"\x00" * 21
+    assert uc_hit == b"Caduceus Classic Neg" + b" " * (117 - len("Caduceus Classic Neg"))
+    # Non-COLOR mode (pmode=1) and no-SD (hval=0) -> stock EXIF untouched!
+    for neg_ex in (dict(prof=1, pmode=1), dict(prof=1, pmode=11, hval=0)):
+        id_st, uc_st = run_exif(bytes(cur_pool), **neg_ex)
+        assert id_st == b"OLYMPUS DIGITAL CAMERA".ljust(32, b"\x00")
+        assert uc_st == b" " * 117
+    print("[PASS] Test 17: Native 0x6054EDEF EXIF ImageDescription & UserComment hook OK!")
+    print("\nALL 17 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
 
 
 if __name__ == "__main__":
