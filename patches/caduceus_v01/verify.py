@@ -61,6 +61,11 @@ WL_DEFAULT_PATH = 0x604C5D33
 WL_AFTER_GRAIN = 0x604C5D68
 WL_DEV_ENTRY = 0x604C4C84
 WL_DEV_POST = 0x604C4DB4
+WL_FAST_JTBL = 0x60626B5C
+WL_FAST_FN = 0x604C4B3F
+WL_FAST_RET0 = 0x604C4C03
+WL_FAST_RET1 = 0x604C4C06
+WL_FAST_RETF = 0x604C4C08
 
 CSEL_HOOK = 0x604FB880
 CSEL_NEXT_CASE = 0x604FB887
@@ -81,6 +86,7 @@ MALLOC = 0x60023459
 FREE = 0x60023498
 FOPEN = 0x60599595
 FCLOSE = 0x6059959E
+FWRITE = 0x60599615
 FREAD = 0x60599715
 FSEEK = 0x60599804
 
@@ -89,6 +95,7 @@ BSS_SEC_MASK = 0xA1C58404     # u8 loaded_mask (+0), u8 pad (+1), u16 handle (+2
 EVENT_MGR_PTR = 0x61600C24    # OlyHfwEventManager*
 EVENT_MGR_OBJ = 0x62000000    # fixture heap object
 MEDIA_STAT_BASE = 0x616022B0  # 4 status words at +0, +8, +16, +24
+POOL0_DIAG_BUF = 0xA1221FC0   # sample allocated Class-0 128 B buffer for DIAG.BIN
 POOL1_BASE = 0xA15F1800       # Class-1 uncached heap pool base (129..2048 B)
 POOL1_BLOCK = POOL1_BASE + 0x840 * 3  # sample allocated Class-1 block (0xa15f30c0)
 
@@ -113,17 +120,17 @@ def sec13_tramp_regions(img: bytes) -> list[emu.Region]:
         slice_img(img, "wl_tramp",       0x60427C30, 0x60427C70, "rx"),
         slice_img(img, "wb_c11_tramp",   0x60427E70, 0x60427ED0, "rx"),
         slice_img(img, "sd_trampoline",  0x60427FA0, 0x60428000, "rx"),
-        slice_img(img, "csel_tramp",     0x6069B270, 0x6069B2B0, "rx"),
+        slice_img(img, "csel_tramp",     0x6069B26C, 0x6069B2B0, "rx"),
         slice_img(img, "mix_tramp",      0x6069B7B8, 0x6069B800, "rx"),
     ]
 
 
-def common_patched_regions(img: bytes) -> list[emu.Region]:
+def common_patched_regions(img: bytes, *, diag: bool = False) -> list[emu.Region]:
     """Read-only regions containing all Caduceus Sec 1..8 code/tables."""
     return [
         *sec13_tramp_regions(img),
-        slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2000, "rx"),
-        slice_img(img, "cad_code", 0x6115B000, 0x6115B800, "rx"),
+        slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2040 if diag else 0x610F2000, "rx"),
+        slice_img(img, "cad_code", 0x6115B000, 0x6115C000 if diag else 0x6115B800, "rx"),
     ]
 
 
@@ -209,6 +216,8 @@ def make_sd_regions(
     cur_tid: int = 42,
     in_isr: bool = False,
     media_stats: tuple[int, int, int, int] = (0, 0xF000, 0, 0),
+    diag: bool = False,
+    diag_bytes: bytes = b"\x00" * 128,
 ) -> list[emu.Region]:
     bss_word = struct.pack("<BBH", loaded_mask & 0xFF, 0, bss_handle & 0xFFFF)
     mgr_obj = bytearray(180)
@@ -228,8 +237,9 @@ def make_sd_regions(
             "file_stubs",
             FOPEN,
             (
-                b"\xdf\x00\x04" + b"\xcb" * 6
-                + b"\xdf\xb0\x10" + b"\xcb" * (FREAD - FCLOSE - 3)
+                b"\xdf\x00\x04" + b"\xcb" * (FCLOSE - FOPEN - 3)
+                + b"\xdf\xb0\x10" + b"\xcb" * (FWRITE - FCLOSE - 3)
+                + b"\xdf\xf0\x18" + b"\xcb" * (FREAD - FWRITE - 3)
                 + b"\xdf\xf0\x18" + b"\xcb" * (FSEEK - FREAD - 3)
                 + b"\xdf\xf0\x14" + b"\xcb"
             ),
@@ -244,8 +254,11 @@ def make_sd_regions(
         *make_get_tid_regions(cur_tid=cur_tid, in_isr=in_isr),
     ]
     if include_sec8:
-        regions.append(slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2000, "rx"))
-        regions.append(slice_img(img, "cad_code", 0x6115B000, 0x6115B800, "rx"))
+        regions.append(slice_img(img, "wb_stub_and_tables", 0x610F1E50, 0x610F2040, "rx"))
+        regions.append(slice_img(img, "cad_code", 0x6115B000, 0x6115C000, "rx"))
+    if diag:
+        regions.extend(r for r in make_prop_regions(img, profile_num=2) if r.name != "cpu_id")
+        regions.append(emu.Region("pool0_diag", POOL0_DIAG_BUF, diag_bytes, "rw", capture=True))
     return regions
 
 
@@ -260,22 +273,29 @@ def run_sd_with_file(
     in_isr: bool = False,
     media_stats: tuple[int, int, int, int] = (0, 0xF000, 0, 0),
     malloc_return: int = POOL1_BLOCK,
+    ev_code: int = 0x02000100,
+    diag: bool = False,
 ) -> dict:
     stack = bytearray(0x1100)
-    struct.pack_into("<I", stack, (emu.INITIAL_SP - emu.STACK) + 52, 0x02000100)
+    struct.pack_into("<I", stack, (emu.INITIAL_SP - emu.STACK) + 52, ev_code)
     pool_buf = bytearray(1024)
+    diag_buf = bytearray(128)
     bss_handle = bss_handle_init
 
     regs = {
-        "d0": 0x02000100, "d1": 0, "d2": 0x22334455, "d3": 0x66778899,
+        "d0": ev_code, "d1": 0, "d2": 0x22334455, "d3": 0x66778899,
         "a0": 0, "a1": 0, "a2": 0xAABBCCDD, "a3": 0x11223344,
         "sp": emu.INITIAL_SP, "pc": SD_HOOK, "mdr": 0x12345678, "psw": 0x400,
     }
-    bps = [MALLOC, FREE, FOPEN, FCLOSE, FREAD, FSEEK]
+    bps = [MALLOC, FREE, FOPEN, FCLOSE, FWRITE, FREAD, FSEEK]
     fh_val = 0x30000001
+    fh_diag_val = 0x30000002
     fh_open = False
+    diag_fh_open = False
     file_pos = 0
+    diag_written = b""
     calls: list[tuple[str, tuple]] = []
+    live_allocs: set[int] = set()
 
     def read_cstr(img: bytes, addr: int) -> str:
         assert BASE <= addr < BASE + len(img), f"Unexpected string addr {addr:#x}"
@@ -283,11 +303,12 @@ def run_sd_with_file(
         end = img.find(b"\x00", off)
         return img[off:end].decode("ascii")
 
-    for _step in range(35):
+    for _step in range(50):
         regions = make_sd_regions(
             patched, loaded_mask=0xFF, bss_handle=bss_handle, include_sec8=True,
             stack_bytes=bytes(stack), pool_bytes=bytes(pool_buf),
             mgr_ptr=mgr_ptr, hls_tid=hls_tid, cur_tid=cur_tid, in_isr=in_isr, media_stats=media_stats,
+            diag=diag, diag_bytes=bytes(diag_buf),
         )
         res = emu.execute(regions, regs, SD_HOOK_RESUME, breakpoints=bps, limit=25000)
         assert res["fault"] is None, f"Unexpected fault: {res['fault']}"
@@ -297,20 +318,36 @@ def run_sd_with_file(
                 stack[:] = bytes.fromhex(m["hex"])
             elif m["name"] == "pool1_block":
                 pool_buf[:] = bytes.fromhex(m["hex"])
+            elif m["name"] == "pool0_diag":
+                diag_buf[:] = bytes.fromhex(m["hex"])
             elif m["name"] == "bss_sec_and_handle":
                 bss_handle = struct.unpack_from("<H", bytes.fromhex(m["hex"]), 2)[0]
 
         regs = {k: res["registers"][k] for k in ("d0", "d1", "d2", "d3", "a0", "a1", "a2", "a3", "sp", "pc", "mdr", "psw")}
         if res["status"] == "returned":
-            return {"regs": regs, "handle": bss_handle, "pool_buf": bytes(pool_buf), "calls": calls, "fh_open": fh_open}
+            assert not diag_fh_open, "DIAG.BIN file handle leaked!"
+            return {
+                "regs": regs, "handle": bss_handle, "pool_buf": bytes(pool_buf),
+                "calls": calls, "fh_open": fh_open, "diag_written": diag_written,
+                "live_allocs": live_allocs,
+            }
         assert res["status"] == "breakpoint", f"Unexpected stop status: {res['status']}"
         pc = regs["pc"]
         if pc == MALLOC:
             sz = regs["d0"]
             calls.append(("malloc", (sz,)))
-            regs["a0"] = malloc_return if sz <= 1024 else 0
+            if diag and sz == 128:
+                regs["a0"] = POOL0_DIAG_BUF
+            elif sz <= 1024:
+                regs["a0"] = malloc_return
+            else:
+                regs["a0"] = 0
+            if regs["a0"]:
+                live_allocs.add(regs["a0"])
         elif pc == FREE:
-            calls.append(("free", (regs["a0"],)))
+            ptr = regs["a0"]
+            calls.append(("free", (ptr,)))
+            live_allocs.discard(ptr)
             regs["d0"] = 0
         elif pc == FOPEN:
             path = read_cstr(patched, regs["a0"])
@@ -320,8 +357,19 @@ def run_sd_with_file(
                 fh_open = True
                 file_pos = 0
                 regs["a0"] = fh_val
+            elif diag and path == "C:\\PENFMOD\\DIAG.BIN" and mode == "w":
+                diag_fh_open = True
+                regs["a0"] = fh_diag_val
             else:
                 regs["a0"] = 0
+        elif pc == FWRITE:
+            dst, sz, cnt, fh = regs["a0"], regs["d0"], regs["d1"], regs["a1"]
+            nbytes = sz * cnt
+            calls.append(("fwrite", (dst, sz, cnt, fh)))
+            assert fh == fh_diag_val and diag_fh_open
+            assert POOL0_DIAG_BUF <= dst and dst + nbytes <= POOL0_DIAG_BUF + 128
+            diag_written = bytes(diag_buf[dst - POOL0_DIAG_BUF : dst - POOL0_DIAG_BUF + nbytes])
+            regs["d0"] = cnt
         elif pc == FSEEK:
             fh, off, whence = regs["a0"], regs["d0"], regs["d1"]
             calls.append(("fseek", (fh, off, whence)))
@@ -344,8 +392,14 @@ def run_sd_with_file(
         elif pc == FCLOSE:
             fh = regs["a0"]
             calls.append(("fclose", (fh,)))
-            assert fh == fh_val and fh_open
-            fh_open = False
+            if fh == fh_val:
+                assert fh_open
+                fh_open = False
+            elif fh == fh_diag_val:
+                assert diag_fh_open
+                diag_fh_open = False
+            else:
+                raise AssertionError(f"Unknown fh {fh:#x} passed to fclose")
             regs["d0"] = 0
         else:
             raise AssertionError(f"Unhandled breakpoint pc=0x{pc:08x}")
@@ -355,6 +409,7 @@ def run_sd_with_file(
                 patched, loaded_mask=0xFF, bss_handle=bss_handle, include_sec8=True,
                 stack_bytes=bytes(stack), pool_bytes=bytes(pool_buf),
                 mgr_ptr=mgr_ptr, hls_tid=hls_tid, cur_tid=cur_tid, in_isr=in_isr, media_stats=media_stats,
+                diag=diag, diag_bytes=bytes(diag_buf),
             ),
             regs, SD_HOOK_RESUME, breakpoints=[], limit=1,
         )
@@ -364,6 +419,8 @@ def run_sd_with_file(
                 stack[:] = bytes.fromhex(m["hex"])
             elif m["name"] == "pool1_block":
                 pool_buf[:] = bytes.fromhex(m["hex"])
+            elif m["name"] == "pool0_diag":
+                diag_buf[:] = bytes.fromhex(m["hex"])
             elif m["name"] == "bss_sec_and_handle":
                 bss_handle = struct.unpack_from("<H", bytes.fromhex(m["hex"]), 2)[0]
         regs = {k: res_ret["registers"][k] for k in ("d0", "d1", "d2", "d3", "a0", "a1", "a2", "a3", "sp", "pc", "mdr", "psw")}
@@ -461,6 +518,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--patched", type=Path, default=PATCHED_MAIN_PATH)
     ap.add_argument("--no-wb", action="store_true", help="Verify conservative --no-wb build (14 WB_SITES stock pass-through)")
+    ap.add_argument("--diag", action="store_true", help="Verify DIAG_MODE firmware build writing C:\\PENFMOD\\DIAG.BIN")
     args = ap.parse_args()
 
     stock = STOCK_MAIN_PATH.read_bytes()
@@ -513,36 +571,79 @@ def main() -> None:
             "curve": 0, "matrix": (0, 0, 0, 0, 0, 0),
         },
     ], version=4)
-    for label, kw in [
-        ("null OlyHfwEventManager*", dict(mgr_ptr=0)),
-        ("HLS tid == 0", dict(hls_tid=0)),
-        ("HLS tid == -1", dict(hls_tid=0xFFFF, cur_tid=0xFFFF)),
-        ("ISR context (get_tid == -25)", dict(in_isr=True)),
-        ("wrong task tid", dict(cur_tid=17, hls_tid=42)),
-        ("no medium MOUNT OK", dict(media_stats=(0x1001, 0, 0, 0))),
-    ]:
-        out_g = run_sd_with_file(patched, rich_v4, **kw)
-        assert out_g["calls"] == [] and out_g["handle"] == 0, f"Gate {label} failed: {out_g}"
-    print("[PASS] Test 3: all 6 HLS_EVENT/get_tid/MOUNT gates rejected cleanly")
+    if args.diag:
+        for label, kw in [
+            ("ISR context (get_tid == -25)", dict(in_isr=True)),
+            ("no medium MOUNT OK", dict(media_stats=(0x1001, 0, 0, 0))),
+        ]:
+            out_g = run_sd_with_file(patched, rich_v4, diag=True, **kw)
+            assert out_g["calls"] == [] and out_g["handle"] == 0, f"Gate {label} failed: {out_g}"
+        print("[PASS] Test 3: DIAG_MODE ISR & MOUNT gates rejected cleanly before sd_mounted")
+    else:
+        for label, kw in [
+            ("null OlyHfwEventManager*", dict(mgr_ptr=0)),
+            ("HLS tid == 0", dict(hls_tid=0)),
+            ("HLS tid == -1", dict(hls_tid=0xFFFF, cur_tid=0xFFFF)),
+            ("ISR context (get_tid == -25)", dict(in_isr=True)),
+            ("wrong task tid", dict(cur_tid=17, hls_tid=42)),
+            ("no medium MOUNT OK", dict(media_stats=(0x1001, 0, 0, 0))),
+        ]:
+            out_g = run_sd_with_file(patched, rich_v4, **kw)
+            assert out_g["calls"] == [] and out_g["handle"] == 0, f"Gate {label} failed: {out_g}"
+        print("[PASS] Test 3: all 6 HLS_EVENT/get_tid/MOUNT gates rejected cleanly")
 
     # ------------------------------------------------------------------
     # TEST 4: sd_load_looks v4 (all 6 features) & v3 (no extension)
     # ------------------------------------------------------------------
-    out4 = run_sd_with_file(patched, rich_v4)
+    out4 = run_sd_with_file(patched, rich_v4, diag=args.diag)
     assert not out4["fh_open"] and out4["handle"] == expect_handle
-    assert [c[0] for c in out4["calls"]] == ["malloc", "fopen", "fread", "fread", "fseek", "fread", "fclose"]
+    if args.diag:
+        assert [c[0] for c in out4["calls"]] == [
+            "malloc", "fopen", "fread", "fread", "fseek", "fread", "fclose",
+            "malloc", "fopen", "fwrite", "fclose", "free",
+        ], f"Unexpected diag calls: {out4['calls']}"
+        assert out4["live_allocs"] == {POOL1_BLOCK}, f"Leaked buffers: {out4['live_allocs']}"
+        dw = out4["diag_written"]
+        assert len(dw) == 64
+        dwords = struct.unpack("<16I", dw)
+        assert dw[0:4] == b"DIAG"
+        assert dwords[1] == 0x02000100
+        assert (dwords[2] & 0xFF) == 0xFF and (dwords[2] >> 16) == 0
+        assert dwords[4] == ((42 << 16) | 42)
+        assert dwords[6] == 0xF000
+        assert dwords[9] == POOL1_BLOCK
+        assert (dwords[11] & 0xFFFF) == 64 and (dwords[11] >> 16) == 10
+        assert dwords[12] == 0x42375045
+        assert dwords[13] == ((48 << 16) | 0)
+        assert dwords[14] == ((0x3F << 16) | expect_handle)
+        assert dwords[15] == ((2 << 16) | 2), f"Unexpected diag[15]: {dwords[15]:#x}"
+
+        # Also check raw half-press 0x02040100 and OK button 0x02000004 trigger in DIAG_MODE
+        for ev in (0x02040100, 0x02000004):
+            out_ev = run_sd_with_file(patched, rich_v4, ev_code=ev, diag=True)
+            assert out_ev["handle"] == expect_handle and len(out_ev["diag_written"]) == 64
+            assert struct.unpack_from("<I", out_ev["diag_written"], 4)[0] == ev
+            assert struct.unpack_from("<H", out_ev["diag_written"], 46)[0] == 10
+    else:
+        assert [c[0] for c in out4["calls"]] == ["malloc", "fopen", "fread", "fread", "fseek", "fread", "fclose"]
     pbuf = out4["pool_buf"]
     assert pbuf[0:4] == b"CDV2" and pbuf[4] == 0b111111 and pbuf[5] == 3, f"Bad header: {pbuf[:8].hex()}"
     # Verify slot 0 fields (offset 16): flags=0x3f, curve=3, ab=3, gm=-2(0xfe), sh=0x58, hl=0x51, grain=2, eff=2, str=4, tint=1
     assert pbuf[16:26] == bytes([0x3F, 3, 3, (-2) & 0xFF, 0x58, 0x51, 2, 2, 4, 1]), f"Bad slot 0: {pbuf[16:26].hex()}"
     assert struct.unpack_from("<9h", pbuf, 16 + 12) == (264, 12, -20, 8, 260, -12, -16, 8, 264)
     # Re-run half-press: latch prevents any calls
-    assert run_sd_with_file(patched, rich_v4, bss_handle_init=out4["handle"])["calls"] == []
+    assert run_sd_with_file(patched, rich_v4, bss_handle_init=out4["handle"], diag=args.diag)["calls"] == []
 
     # Also test v3 file (no fseek!)
     v3_only = build_looks_bin([{"grain": 3, "wb_flags": 1, "wb_ab": 1, "wb_gm": 1}], version=3)
-    out4_v3 = run_sd_with_file(patched, v3_only)
-    assert out4_v3["handle"] == expect_handle and [c[0] for c in out4_v3["calls"]] == ["malloc", "fopen", "fread", "fread", "fclose"]
+    out4_v3 = run_sd_with_file(patched, v3_only, diag=args.diag)
+    if args.diag:
+        assert out4_v3["handle"] == expect_handle and [c[0] for c in out4_v3["calls"]] == [
+            "malloc", "fopen", "fread", "fread", "fclose",
+            "malloc", "fopen", "fwrite", "fclose", "free",
+        ]
+    else:
+        assert out4_v3["handle"] == expect_handle and [c[0] for c in out4_v3["calls"]] == ["malloc", "fopen", "fread", "fread", "fclose"]
     assert out4_v3["pool_buf"][16] == (16 | 8) and out4_v3["pool_buf"][22] == 3
     print(f"[PASS] Test 4: sd_load_looks parsed v4 (all 6 features) & v3 into Class-1 heap (handle=0x{expect_handle:04x})")
 
@@ -767,9 +868,14 @@ def main() -> None:
     grain_mod_addr = struct.unpack_from("<I", wl1, 16)[0]
     assert struct.unpack_from("<I", wl1, 12)[0] == WL_DEV_ENTRY and rwl["a2"] == WL_DEV_POST
 
-    # Reduced job type (0x10) must NOT attach grain or set 0x80!
-    rwl_red, fl_red, _ = run_wl_case(patched, job_type=0x10, key=11, prof=1, hval=expect_handle)
-    assert rwl_red["pc"] == WL_DEFAULT_PATH and fl_red == 0
+    # Reduced job types (0x10), Live View (0x30/0x31), Movie (0x40), RecView (0x02) must NOT attach grain or set 0x80!
+    for skip_jt in (0x10, 0x30, 0x31, 0x40, 0x02):
+        rwl_red, fl_red, _ = run_wl_case(patched, job_type=skip_jt, key=11, prof=1, hval=expect_handle)
+        assert rwl_red["pc"] == WL_DEFAULT_PATH and fl_red == 0
+    # Full-res STILL capture types (0x00, 0x01, 0x1000) MUST still pass!
+    for ok_jt in (0x0000, 0x0001, 0x1000):
+        rwl_ok, fl_ok, _ = run_wl_case(patched, job_type=ok_jt, key=11, prof=1, hval=expect_handle)
+        assert rwl_ok["pc"] == WL_AFTER_GRAIN and fl_ok == 0x80
 
     # Execute grain_mod directly (returns via retf [],0 -> verify MDR preserved!)
     R_ADDR = 0x20030000
@@ -852,21 +958,33 @@ def main() -> None:
     # TEST 11: negative & pool-edge tests
     # ------------------------------------------------------------------
     bad_range = build_looks_bin([{"matrix": (65, 0, 0, 0, 0, 0)}], version=4)
-    out11a = run_sd_with_file(patched, bad_range)
-    assert out11a["handle"] == 0xFFFF and not out11a["fh_open"] and out11a["calls"][-1][0] == "free"
+    out11a = run_sd_with_file(patched, bad_range, diag=args.diag)
+    assert out11a["handle"] == 0xFFFF and not out11a["fh_open"] and out11a["calls"][-1][0] == "free" and not out11a["live_allocs"]
 
     bad_ver = build_looks_bin([{"grain": 1}], version=2)
-    out11b = run_sd_with_file(patched, bad_ver)
-    assert out11b["handle"] == 0xFFFF and not out11b["fh_open"] and out11b["calls"][-1][0] == "free"
+    out11b = run_sd_with_file(patched, bad_ver, diag=args.diag)
+    assert out11b["handle"] == 0xFFFF and not out11b["fh_open"] and out11b["calls"][-1][0] == "free" and not out11b["live_allocs"]
 
-    missing = run_sd_with_file(patched, None)
-    assert missing["handle"] == 0xFFFF and not missing["fh_open"] and [c[0] for c in missing["calls"]] == ["malloc", "fopen", "free"]
+    missing = run_sd_with_file(patched, None, diag=args.diag)
+    if args.diag:
+        assert missing["handle"] == 0xFFFF and not missing["fh_open"] and not missing["live_allocs"]
+        assert [c[0] for c in missing["calls"]] == ["malloc", "fopen", "free", "malloc", "fopen", "fwrite", "fclose", "free"]
+        assert missing["diag_written"][0:4] == b"DIAG"
+        assert struct.unpack_from("<HH", missing["diag_written"], 44) == (0, 3)  # hdr_read=0, stage=3
+    else:
+        assert missing["handle"] == 0xFFFF and not missing["fh_open"] and [c[0] for c in missing["calls"]] == ["malloc", "fopen", "free"]
 
-    out_of_pool = run_sd_with_file(patched, rich_v4, malloc_return=0x20000000)
-    assert out_of_pool["handle"] == 0xFFFF and [c[0] for c in out_of_pool["calls"]] == ["malloc", "free"]
+    out_of_pool = run_sd_with_file(patched, rich_v4, malloc_return=0x20000000, diag=args.diag)
+    if args.diag:
+        assert out_of_pool["handle"] == 0xFFFF and [c[0] for c in out_of_pool["calls"]] == ["malloc", "free", "malloc", "fopen", "fwrite", "fclose", "free"]
+    else:
+        assert out_of_pool["handle"] == 0xFFFF and [c[0] for c in out_of_pool["calls"]] == ["malloc", "free"]
 
-    unaligned = run_sd_with_file(patched, rich_v4, malloc_return=POOL1_BLOCK + 2)
-    assert unaligned["handle"] == 0xFFFF and [c[0] for c in unaligned["calls"]] == ["malloc", "free"]
+    unaligned = run_sd_with_file(patched, rich_v4, malloc_return=POOL1_BLOCK + 2, diag=args.diag)
+    if args.diag:
+        assert unaligned["handle"] == 0xFFFF and [c[0] for c in unaligned["calls"]] == ["malloc", "free", "malloc", "fopen", "fwrite", "fclose", "free"]
+    else:
+        assert unaligned["handle"] == 0xFFFF and [c[0] for c in unaligned["calls"]] == ["malloc", "free"]
 
     print("[PASS] Test 11: all 5 negative/pool-edge tests freed cleanly with handle=0xFFFF and zero leaks")
 
@@ -991,8 +1109,121 @@ def main() -> None:
             val -= 0x100000000
         assert val == expect_val, f"Early WB 0x{wbsite:08x}: {val} != {expect_val}"
 
-    print("[PASS] Test 12: Early-boot section-order audit PASSED across all 9 entry points with Sec 4/5/6/8 UNMAPPED!")
-    print("\nALL 12 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
+    print("[PASS] Test 12g: Early WB sites OK")
+
+    # 12h. WL_FAST_JTBL (mode=11 fast-path jump target with Sec 6/8 UNMAPPED!)
+    r12h = emu.execute([
+        *sec13_tramp_regions(patched),
+        slice_img(patched, "wl_fast_ret", 0x604C4C00, 0x604C4C10, "rx"),
+        emu.Region("bss", BSS_SEC_MASK, early_bss, "r"),
+        emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+    ], {"d1": 0, "sp": emu.INITIAL_SP, "pc": struct.unpack_from("<I", patched, WL_FAST_JTBL - BASE)[0], "psw": 0x400}, WL_FAST_RET1, limit=100)
+    assert r12h["fault"] is None and r12h["registers"]["pc"] == WL_FAST_RET1
+
+    print("[PASS] Test 12: Early-boot section-order audit PASSED across all 10 entry points with Sec 4/5/6/8 UNMAPPED!")
+
+    # ------------------------------------------------------------------
+    # TEST 13: PEN-F mode=11 fast-path predicate (0x604c4b3f) & full JobProbe
+    # ------------------------------------------------------------------
+    def run_fast_pred(flags: int, job_type: int = 0x0000, pmode: int = 11, handle: int = expect_handle) -> tuple[int, int]:
+        pool = bytearray(1024)
+        pool[0:4] = b"CDV2"
+        pool[4] = flags
+        pool[5] = 3
+        pool[16 + 0] = flags
+        job_buf = bytearray(12240)
+        struct.pack_into("<H", job_buf, 20, job_type)
+        struct.pack_into("<I", job_buf, 12192, pmode)
+        caller_va = 0x20070000
+        # Real MN103 `call 0x604c4b3f,[d2,d3,a2,a3],20; nop; nop`
+        caller_code = b"\xdd" + struct.pack("<i", WL_FAST_FN - caller_va) + b"\xf0\x14\xcb\xcb"
+        res = emu.execute([
+            *common_patched_regions(patched),
+            *make_prop_regions(patched, profile_num=1, pmode=11),
+            slice_img(patched, "wl_fast_code", 0x604C4B30, 0x604C4C20, "rx"),
+            slice_img(patched, "wl_fast_tbl",  0x60626B40, 0x60626D40, "r"),
+            emu.Region("caller", caller_va, caller_code, "rx"),
+            emu.Region("bss", BSS_SEC_MASK, struct.pack("<BBH", 0xFF, 0, handle), "r"),
+            emu.Region("pool1", POOL1_BLOCK, bytes(pool), "r"),
+            emu.Region("job", 0x20020000, bytes(job_buf), "r"),
+            emu.Region("stack", emu.STACK, bytes(0x1100), "rw"),
+        ], {
+            "a0": 0x20020000, "d2": 0x11111111, "d3": 0x22222222, "a2": 0x33333333, "a3": 0x44444444,
+            "sp": emu.INITIAL_SP, "pc": caller_va, "mdr": 0x99999999, "psw": 0x400,
+        }, caller_va + 7, limit=50000)
+        assert res["fault"] is None and res["registers"]["pc"] == caller_va + 7, f"fast_pred fault: {res}"
+        assert res["registers"]["sp"] == emu.INITIAL_SP
+        assert res["registers"]["d2"] == 0x11111111
+        assert res["registers"]["d3"] == 0x22222222
+        assert res["registers"]["a2"] == 0x33333333
+        assert res["registers"]["a3"] == 0x44444444
+        return res["registers"]["d0"], res["registers"]["mdr"]
+
+    # Full-res STILL capture + Grain/Bloom -> must return 0 (bypass fast-path so wl_hook runs)
+    assert run_fast_pred(0x10, job_type=0x0000)[0] == 0
+    assert run_fast_pred(0x20, job_type=0x0001)[0] == 0
+    assert run_fast_pred(0x3F, job_type=0x1000)[0] == 0
+    # Live View (0x30/0x31), RecView (0x02), Movie (0x40), reduced (0x10/0x100), neither flag, off handle, mode 9 -> return 1 (stock!)
+    assert run_fast_pred(0x0F)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0002)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0010)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0030)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0031)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0040)[0] == 1
+    assert run_fast_pred(0x3F, job_type=0x0100)[0] == 1
+    assert run_fast_pred(0x3F, handle=0)[0] == 1
+    assert run_fast_pred(0x3F, handle=0xFFFF)[0] == 1
+    assert run_fast_pred(0x3F, pmode=9)[0] == 1
+
+    # End-to-end JobProbe simulation across all 4 combinations on real PEN-F 3101 creative-job-selector
+    import penf_creative_jobs_probe as cj
+    import penf_probe as pp
+    orig_fw_funcs = (emu.firmware, pp.firmware, cj.firmware)
+    try:
+        emu.firmware = lambda: patched
+        pp.firmware = lambda: patched
+        cj.firmware = lambda: patched
+
+        def run_job_probe(grain: int, eff: int):
+            p2 = bytearray(1024)
+            flags = 0x07 | (0x10 if grain else 0) | (0x20 if eff else 0)
+            p2[0:4] = b"CDV2"
+            p2[4] = flags
+            p2[5] = 3
+            p2[16 + 0] = flags
+            p2[16 + 6] = grain
+            p2[16 + 7] = eff
+            p2[16 + 8] = 4 if eff else 0
+            p2[16 + 9] = 1 if eff else 0
+            probe = cj.JobProbe(mode=11, grain=0, shading=-5, alternate=0, shading_enabled=True)
+            s = probe.s
+            s.ram("cad_bss", BSS_SEC_MASK, struct.pack("<BBH", 0xFF, 0, expect_handle), aliases=True)
+            s.ram("cad_pool1", POOL1_BLOCK, bytes(p2), aliases=True)
+            for r in make_prop_regions(patched, profile_num=1, pmode=11):
+                if r.address >= 0x80000000 or r.address < 0x60000000 or r.address >= 0x61480000:
+                    s.ram(r.name, r.address, bytes(r.data), aliases=True)
+            return probe
+
+        e_gb, _ = run_job_probe(2, 1).select()
+        assert [hex(a) for a, _, _ in e_gb] == ["0x604c4db4", "0x604cad69", "0x604cadd9", "0x604c971e"], e_gb
+        assert e_gb[0][1] != 0
+
+        res_go = run_job_probe(2, 0).all_jobs()
+        assert [int(r["stage"], 16) for r in res_go["requests"]] == [0x902, 0xF005, 0x0]
+        assert res_go["requests"][0]["engine_selection"]["combiner_selector"] == 32
+        assert res_go["requests"][2]["outputs"][0]["pointer"] == "0x50000000"
+
+        e_bo, _ = run_job_probe(0, 1).select()
+        assert [hex(a) for a, _, _ in e_bo] == ["0x604c4db4", "0x604cad69", "0x604cadd9", "0x604c971e"]
+        assert e_bo[0][1] == 0
+
+        res_st = run_job_probe(0, 0).all_jobs()
+        assert len(res_st["requests"]) == 1 and res_st["requests"][0]["engine_selection"]["combiner_selector"] == 33
+    finally:
+        emu.firmware, pp.firmware, cj.firmware = orig_fw_funcs
+
+    print("[PASS] Test 13: PEN-F mode=11 fast-path bypass (0x604c4b3f) & end-to-end JobProbe (Grain+Bloom / Grain / Bloom / Stock) OK!")
+    print("\nALL 13 READ-ONLY IMAGE EMULATOR SUITES PASSED!")
 
 
 if __name__ == "__main__":

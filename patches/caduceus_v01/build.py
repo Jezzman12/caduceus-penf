@@ -40,6 +40,7 @@ NM = TOOLCHAIN_BIN / "mn10300-elf-nm"
 
 DEFAULT_OUT_DIR = ROOT / "generated/caduceus_v01"
 NOWB_OUT_DIR = ROOT / "generated/caduceus_v01_nowb"
+DIAG_OUT_DIR = ROOT / "generated/caduceus_v01_diag"
 
 SECTION_RULES = [
     # (section_name, vma, max_end_exclusive, mode, expect_hex_or_None)
@@ -50,16 +51,29 @@ SECTION_RULES = [
     (".wl_hook",        0x604C58A0, 0x604C58A7, "hook",      "a50cc605cc8f04"),
     (".csel_hook",      0x604FB880, 0x604FB887, "hook",      "a00cc905cc9400"),
     (".c11_jtbl",       0x606280AC, 0x606280B0, "hook_data", "a8a54e60"),
+    (".wl_fast_jtbl",   0x60626B5C, 0x60626B60, "hook_data", "014c4c60"),
     (".split_tramp",    0x601CAA08, 0x601CAA50, "ff_code",   None),
     (".curve_tramp",    0x601CAFB8, 0x601CB000, "ff_code",   None),
     (".wl_tramp",       0x60427C34, 0x60427C70, "ff_code",   None),
     (".wb_c11_tramp",   0x60427E78, 0x60427ED0, "ff_code",   None),
     (".sd_trampoline",  0x60427FB0, 0x60428000, "ff_code",   None),
-    (".csel_tramp",     0x6069B270, 0x6069B2B0, "ff_code",   None),
+    (".csel_tramp",     0x6069B26C, 0x6069B2B0, "ff_code",   None),
     (".mix_trampoline", 0x6069B7BC, 0x6069B800, "ff_code",   None),
     (".wb_stub",        0x610F1E58, 0x610F2000, "ff_code",   None),
     (".cad_code",       0x6115B020, 0x6115B800, "ff_code",   None),
 ]
+
+# Exact upper loaded bounds from PEN-F 3101 section loader (0x600420c0)
+LOADED_SEC_ENDS = {
+    1: 0x601CB000,
+    2: 0x60428000,
+    3: 0x6069B800,
+    4: 0x60A50000,
+    5: 0x60FDC800,
+    6: 0x610F2000,
+    7: 0x61100000,
+    8: 0x6115B800,
+}
 
 WB_TRAMP_VMA = 0x60427E78
 STOCK_PROP_GET_VMA = 0x600750EE
@@ -163,10 +177,18 @@ def audit_elf_alignment(elf_path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-wb", action="store_true", help="Leave all 14 WB_SITES untouched stock for conservative first boot")
+    ap.add_argument("--diag", action="store_true", help="Assemble DIAG_MODE hardware probe writing C:\\PENFMOD\\DIAG.BIN")
     ap.add_argument("--out-dir", type=Path, default=None)
     args = ap.parse_args()
 
-    out_dir = args.out_dir or (NOWB_OUT_DIR if args.no_wb else DEFAULT_OUT_DIR)
+    if args.out_dir is not None:
+        out_dir = args.out_dir
+    elif args.diag:
+        out_dir = DIAG_OUT_DIR
+    elif args.no_wb:
+        out_dir = NOWB_OUT_DIR
+    else:
+        out_dir = DEFAULT_OUT_DIR
 
     if not STOCK_PATH.exists():
         raise SystemExit(f"Missing stock firmware: {STOCK_PATH}")
@@ -190,7 +212,11 @@ def main() -> None:
 
     obj_path = asm_dir / "caduceus_v01.o"
     elf_path = asm_dir / "caduceus_v01.elf"
-    subprocess.run([str(AS), "-o", str(obj_path), str(HERE / "caduceus_v01.s")], check=True)
+    as_cmd = [str(AS)]
+    if args.diag:
+        as_cmd.extend(["--defsym", "DIAG_MODE=1"])
+    as_cmd.extend(["-o", str(obj_path), str(HERE / "caduceus_v01.s")])
+    subprocess.run(as_cmd, check=True)
     subprocess.run([str(LD), "--no-relax", "-T", str(HERE / "layout.ld"), "-o", str(elf_path), str(obj_path)], check=True)
     audit_elf_alignment(elf_path)
 
@@ -201,7 +227,13 @@ def main() -> None:
     sections_meta = {}
     total_section_bytes = 0
 
+    diag_max_overrides = {
+        ".wb_stub": 0x610F2040,
+        ".cad_code": 0x6115C000,
+    }
     for name, vma, max_end, mode, expect_hex in SECTION_RULES:
+        if args.diag and name in diag_max_overrides:
+            max_end = diag_max_overrides[name]
         out_bin = asm_dir / f"{name.lstrip('.')}.bytes"
         subprocess.run([str(OBJCOPY), "-O", "binary", f"--only-section={name}", str(elf_path), str(out_bin)], check=True)
         sec_bytes = out_bin.read_bytes()
@@ -209,6 +241,12 @@ def main() -> None:
         assert size > 0, f"Empty section {name}"
         end_vma = vma + size
         assert end_vma <= max_end, f"Section {name} overflows bound: 0x{end_vma:08x} > 0x{max_end:08x}"
+        if not args.diag:
+            sec_idx = section_of(vma)
+            assert end_vma <= LOADED_SEC_ENDS[sec_idx], (
+                f"Section {name} (Sec {sec_idx}) overflows hardware loaded end: "
+                f"0x{end_vma:08x} > 0x{LOADED_SEC_ENDS[sec_idx]:08x}"
+            )
 
         off = vma - BASE
         assert 0 <= off and off + size <= len(main_buf)
@@ -266,8 +304,9 @@ def main() -> None:
         (".mix_hook",   0x604F4649, 0x6069B7BC),
         (".curve_hook", 0x604F609D, 0x601CAFB8),
         (".split_hook", 0x604F62D7, 0x601CAA08),
-        (".wl_hook",    0x604C58A0, 0x60427C34),
-        (".csel_hook",  0x604FB880, 0x6069B270),
+        (".wl_hook",      0x604C58A0, 0x60427C34),
+        (".wl_fast_jtbl", 0x60626B5C, struct.unpack_from("<I", patched_main, 0x60626B5C - BASE)[0]),
+        (".csel_hook",    0x604FB880, 0x6069B26C),
         (".c11_jtbl",   0x606280AC, struct.unpack_from("<I", patched_main, 0x606280AC - BASE)[0]),
     ]
     for hname, haddr, taddr in hook_target_pairs:
@@ -297,7 +336,12 @@ def main() -> None:
             csum = (oly_container.sum32(blk.header) + oly_container.sum32(blk.payload) + oly_container.sum32(blk.trailer)) & 0xFFFFFFFF
             assert csum == 0, f"{label} checksum invalid"
 
-    prefix = "caduceus_penf_v01_nowb" if args.no_wb else "caduceus_penf_v01"
+    if args.diag:
+        prefix = "caduceus_penf_v01_nowb_diag" if args.no_wb else "caduceus_penf_v01_diag"
+        ver_str = "v0.3.2-diag-nowb" if args.no_wb else "v0.3.2-diag"
+    else:
+        prefix = "caduceus_penf_v01_nowb" if args.no_wb else "caduceus_penf_v01"
+        ver_str = "v0.3.3-safe-nowb" if args.no_wb else "v0.3.3-alpha"
     p_main_osd = out_dir / f"{prefix}_main_osd.pkg.bin"
     p_main_only = out_dir / f"{prefix}_main_only.pkg.bin"
     p_restore = out_dir / "restore_stock_main_osd.pkg.bin"
@@ -308,7 +352,7 @@ def main() -> None:
     summary = {
         "target": "Olympus PEN-F 3.1 build 3101",
         "base": "oly_fw_analysis alpha-20261017 (HSL)",
-        "version": "v0.3.1-safe-nowb" if args.no_wb else "v0.3.1-alpha",
+        "version": ver_str,
         "stock_sha256": EXPECT_STOCK_SHA256,
         "hsl_pkg_sha256": EXPECT_HSL_PKG_SHA256,
         "patched_main_sha256": sha256(patched_main),

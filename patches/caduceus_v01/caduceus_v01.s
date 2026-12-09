@@ -46,6 +46,9 @@
 .section .c11_jtbl,"a"
     .long c11_trampoline
 
+.section .wl_fast_jtbl,"a"
+    .long wl_fast_trampoline
+
 /* ==================== 2. TRAMPOLINES (SEC 1..3 FF GAPS ONLY!) ==================== */
 
 .section .curve_tramp,"ax"
@@ -70,6 +73,27 @@ curve_tramp_ret:
 .section .sd_trampoline,"ax"
 .global sd_trampoline
 sd_trampoline:
+.ifdef DIAG_MODE
+    mov d0,d1
+    and 0xff00ffff,d1
+    cmp 0x02000100,d1
+    beq sd_tramp_trig
+    cmp 0x02000004,d0
+    bne sd_tramp_stock
+sd_tramp_trig:
+    movbu (sec_loaded_mask),d1
+    and 0xa0,d1
+    cmp 0xa0,d1
+    bne sd_tramp_stock
+    movhu (bss_state_handle),d1
+    cmp 0,d1
+    bne sd_tramp_stock
+    call sd_load_looks,[d2,d3,a2,a3],124
+    mov (52,sp),d0
+sd_tramp_stock:
+    call stock_event_filter,[],4
+    jmp sd_hook_resume
+.else
     cmp 0x02000100,d0
     bne sd_tramp_stock
     movbu (sec_loaded_mask),d1
@@ -83,6 +107,7 @@ sd_trampoline:
 sd_tramp_stock:
     call stock_event_filter,[],4
     jmp sd_hook_resume
+.endif
 
 .section .mix_trampoline,"ax"
 .global mix_trampoline
@@ -141,7 +166,7 @@ wl_to_def:
     jmp wl_default_path
 
 .section .csel_tramp,"ax"
-.global csel_trampoline
+.global csel_trampoline, wl_fast_trampoline
 csel_trampoline:
     cmp 12,d0
     beq csel_to_mono
@@ -158,6 +183,17 @@ csel_to_mono:
     jmp csel_mono_path
 csel_to_32:
     jmp csel_ret_32
+
+wl_fast_trampoline:
+    movbu (sec_loaded_mask),d0
+    cmp 0xff,d0
+    bne wl_fast_ret1
+    movhu (bss_state_handle),d0
+    cmp 0,d0
+    beq wl_fast_ret1
+    jmp wl_fast_check
+wl_fast_ret1:
+    jmp wl_fast_return1
 
 .section .wb_c11_tramp,"ax"
 .global wb_trampoline, c11_trampoline
@@ -269,6 +305,37 @@ wb_pass:
     mov 0,a0
     jmp stock_prop_get
 
+.section .wl_fast_code,"ax"
+.global wl_fast_check
+.balign 4
+wl_fast_check:
+    /* STILL-ONLY gate at 0x604c4b3f for COLOR (mode 11): d1 = *(u16*)(JOB+20).
+     * Preserve MDR & sp because 0x604c4c08 returns via retf [d2,d3,a2,a3],20.
+     * Only bypass fast-path when (job_type & 0x0ff0) == 0, (job_type & 0xf) <= 1,
+     * AND active COLOR slot enables Grain (16) or Bloom/Halation/Clarity (32).
+     */
+    mov 4080,d0
+    and d1,d0
+    bne wl_fc_ret1
+    mov 15,d0
+    and d1,d0
+    cmp 1,d0
+    bhi wl_fc_ret1
+
+    add -8,sp
+    mov mdr,d0
+    mov d0,(4,sp)
+    mov 48,d0
+    call get_color_slot,[d2,d3,a2,a3],20
+    mov (4,sp),d0
+    mov d0,mdr
+    add 8,sp
+    cmp 0,a0
+    beq wl_fc_ret1
+    jmp wl_fast_bypass
+wl_fc_ret1:
+    jmp wl_fast_return1
+
 .section .cad_tables,"a"
 .balign 4
 curve_rows:
@@ -310,6 +377,12 @@ str_looks_path:
     .asciz "C:\\PENFMOD\\LOOKS.BIN"
 str_mode_r:
     .asciz "r"
+.ifdef DIAG_MODE
+str_diag_path:
+    .asciz "C:\\PENFMOD\\DIAG.BIN"
+str_mode_w:
+    .asciz "w"
+.endif
 
 /* ==================== 4. SEC 8 MAIN CODE + FX ==================== */
 
@@ -317,6 +390,73 @@ str_mode_r:
 .global sd_load_looks, get_color_slot, mix_apply, curve_apply, wl_apply, grain_mod
 
 sd_load_looks:
+.ifdef DIAG_MODE
+    /* Save triggering event & zero diag[0..15] at (40..103,sp) */
+    mov d0,(36,sp)
+    mov sp,a0
+    add 40,a0
+    clr d0
+    mov 16,d1
+sd_diag_zero:
+    mov d0,(a0)
+    inc4 a0
+    add -1,d1
+    bne sd_diag_zero
+
+    mov 0x47414944,d0                   /* 'DIAG' */
+    mov d0,(40,sp)
+    mov (36,sp),d0                      /* triggering event code */
+    mov d0,(44,sp)
+    mov (sec_loaded_mask),d0            /* byte0=sec_mask, upper u16=init_handle */
+    mov d0,(48,sp)
+
+    mov (event_mgr_ptr),a2
+    mov a2,(52,sp)                      /* diag[3] = event_mgr_ptr */
+    clr d2
+    cmp 0,a2
+    beq sd_diag_no_mgr
+    movhu (172,a2),d2
+sd_diag_no_mgr:
+    mov sp,a0
+    add 20,a0
+    call stock_get_tid,[a2],4
+    cmp 0,d0
+    bne sd_ret                          /* non-task / ISR: retry on next press */
+    movhu (20,sp),d0
+    asl 16,d2
+    or d2,d0
+    mov d0,(56,sp)                      /* diag[4] = (hls_tid << 16) | cur_tid */
+
+    mov 0xf000,d1
+    clr d2
+    mov (media_stat_0),d0
+    mov d0,(60,sp)
+    cmp d1,d0
+    bne sd_ms1
+    mov 1,d2
+sd_ms1:
+    mov (media_stat_1),d0
+    mov d0,(64,sp)
+    cmp d1,d0
+    bne sd_ms2
+    mov 1,d2
+sd_ms2:
+    mov (media_stat_2),d0
+    mov d0,(68,sp)
+    cmp d1,d0
+    bne sd_ms3
+    mov 1,d2
+sd_ms3:
+    mov (media_stat_3),d0
+    mov d0,(72,sp)
+    cmp d1,d0
+    bne sd_ms_done
+    mov 1,d2
+sd_ms_done:
+    cmp 0,d2
+    beq sd_ret                          /* not mounted yet: retry on next press */
+    bra sd_mounted
+.else
     mov (event_mgr_ptr),a2
     cmp 0,a2
     beq sd_ret
@@ -348,6 +488,7 @@ sd_load_looks:
     mov (media_stat_3),d0
     cmp d1,d0
     bne sd_ret
+.endif
 
 sd_mounted:
     mov 0xffff,d0
@@ -355,20 +496,46 @@ sd_mounted:
     clr d0
     mov d0,(4,sp)
     mov d0,(8,sp)
+.ifdef DIAG_MODE
+    mov d0,(28,sp)
+    mov d0,(32,sp)
+    mov d0,(36,sp)
+.endif
 
     mov 1024,d0
     call stock_malloc,[],4
+.ifdef DIAG_MODE
+    mov a0,(76,sp)                      /* diag[9] = pbuf */
+    cmp 0,a0
+    bne sd_malloc_ok
+    mov 1,d0
+    mov d0,(28,sp)
+    jmp sd_diag_dump
+sd_malloc_ok:
+.else
     cmp 0,a0
     beq sd_ret
+.endif
     mov a0,(4,sp)
 
     mov a0,d0
     mov pool1_base,d1
     sub d1,d0
     cmp pool1_max_off,d0
+.ifdef DIAG_MODE
+    bhi sd_pool_bad
+    btst 3,d0
+    beq sd_pool_ok
+sd_pool_bad:
+    mov 2,d0
+    mov d0,(28,sp)
+    jmp sd_free_ret
+sd_pool_ok:
+.else
     bhi sd_free_ret
     btst 3,d0
     bne sd_free_ret
+.endif
 
     mov a0,a2
     clr d0
@@ -382,8 +549,18 @@ sd_zero_loop:
     mov str_looks_path,a0
     mov str_mode_r,a1
     call stock_fopen,[],4
+.ifdef DIAG_MODE
+    mov a0,(80,sp)                      /* diag[10] = fp */
+    cmp 0,a0
+    bne sd_fopen_ok
+    mov 3,d0
+    mov d0,(28,sp)
+    jmp sd_free_ret
+sd_fopen_ok:
+.else
     cmp 0,a0
     beq sd_free_ret
+.endif
     mov a0,(8,sp)
 
     mov (4,sp),a0
@@ -392,12 +569,42 @@ sd_zero_loop:
     mov 64,d1
     mov (8,sp),a1
     call stock_fread,[d2,d3,a2,a3],24
+.ifdef DIAG_MODE
+    mov d0,(84,sp)                      /* diag[11] = hdr_read */
+    mov (4,sp),a2
+    add 256,a2
+    mov (a2),d1
+    mov d1,(88,sp)                      /* diag[12] = first 4 bytes of file */
+    cmp 64,d0
+    beq sd_hdr_read_ok
+    mov 4,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+sd_hdr_read_ok:
+.else
     cmp 64,d0
     bne sd_close_ret
-
     mov (4,sp),a2
     add 256,a2
     mov (a2),d0
+.endif
+.ifdef DIAG_MODE
+    mov (a2),d0
+    cmp 0x42375045,d0                   /* 'EP7B' */
+    bne sd_hdr_bad
+    movhu (4,a2),d0
+    cmp 3,d0
+    beq sd_ver_ok
+    cmp 4,d0
+    bne sd_hdr_bad
+    movhu (36,a2),d1
+    cmp 16,d1
+    beq sd_ver_ok
+sd_hdr_bad:
+    mov 5,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+.else
     cmp 0x42375045,d0                   /* 'EP7B' */
     bne sd_close_ret
     movhu (4,a2),d0
@@ -408,17 +615,36 @@ sd_zero_loop:
     movhu (36,a2),d1
     cmp 16,d1
     bne sd_close_ret
+.endif
 sd_ver_ok:
     mov d0,(20,sp)
     movhu (6,a2),d0
     cmp 64,d0
+.ifdef DIAG_MODE
+    bne sd_hdr_bad
+    movhu (26,a2),d0
+    cmp 64,d0
+    bne sd_hdr_bad
+.else
     bne sd_close_ret
     movhu (26,a2),d0
     cmp 64,d0
     bne sd_close_ret
+.endif
 
     movhu (24,a2),d2
     cmp 1,d2
+.ifdef DIAG_MODE
+    bcs sd_hdr_bad
+    cmp 32,d2
+    bhi sd_hdr_bad
+    mov d2,(24,sp)
+    mov d2,d0
+    asl 6,d0
+    mov (12,a2),d1
+    cmp d0,d1
+    bne sd_hdr_bad
+.else
     bcs sd_close_ret
     cmp 32,d2
     bhi sd_close_ret
@@ -428,6 +654,7 @@ sd_ver_ok:
     mov (12,a2),d1
     cmp d0,d1
     bne sd_close_ret
+.endif
 
     cmp 3,d2
     bls sd_k_ok
@@ -445,7 +672,15 @@ sd_k_ok:
     mov (12,sp),d1
     asl 6,d1
     cmp d1,d0
+.ifdef DIAG_MODE
+    beq sd_v3_read_ok
+    mov 6,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+sd_v3_read_ok:
+.else
     bne sd_close_ret
+.endif
 
     mov (20,sp),d0
     cmp 4,d0
@@ -456,8 +691,18 @@ sd_k_ok:
     mov (8,sp),a0
     mov 2,d1
     call stock_fseek,[d2,d3,a2,a3],20
+.ifdef DIAG_MODE
+    movhu d0,(92,sp)                    /* diag[13] low = fseek ret */
+    cmp 0,d0
+    beq sd_fseek_ok
+    mov 7,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+sd_fseek_ok:
+.else
     cmp 0,d0
     bne sd_close_ret
+.endif
     mov (12,sp),d1
     asl 4,d1
     mov (4,sp),a0
@@ -465,10 +710,21 @@ sd_k_ok:
     mov 1,d0
     mov (8,sp),a1
     call stock_fread,[d2,d3,a2,a3],24
+.ifdef DIAG_MODE
+    movhu d0,(94,sp)                    /* diag[13] high = ext_read */
+    mov (12,sp),d1
+    asl 4,d1
+    cmp d1,d0
+    beq sd_close_now
+    mov 8,d0
+    mov d0,(28,sp)
+    jmp sd_close_ret
+.else
     mov (12,sp),d1
     asl 4,d1
     cmp d1,d0
     bne sd_close_ret
+.endif
 
 sd_close_now:
     mov (8,sp),a0
@@ -660,7 +916,16 @@ sd_slot_commit:
 sd_parse_done:
     mov (16,sp),d0
     cmp 0,d0
+.ifdef DIAG_MODE
+    bne sd_commit_ok
+    mov 9,d0
+    mov d0,(28,sp)
+    bra sd_free_ret
+sd_commit_ok:
+    mov (16,sp),d0
+.else
     beq sd_free_ret
+.endif
 
     mov (4,sp),a2
     movbu d0,(4,a2)
@@ -674,7 +939,13 @@ sd_parse_done:
     sub d1,d0
     add 1,d0
     movhu d0,(bss_state_handle)
+.ifdef DIAG_MODE
+    mov 10,d0
+    mov d0,(28,sp)
+    bra sd_diag_dump
+.else
     bra sd_ret
+.endif
 
 sd_close_ret:
     mov (8,sp),a0
@@ -684,10 +955,71 @@ sd_close_ret:
 sd_free_ret:
     mov (4,sp),a0
     cmp 0,a0
+.ifdef DIAG_MODE
+    beq sd_diag_dump
+    call stock_free,[],4
+
+sd_diag_dump:
+    mov (28,sp),d0
+    movhu d0,(86,sp)                    /* diag[11] high16 = stage (1..10) */
+    movhu (bss_state_handle),d0
+    mov (16,sp),d1
+    asl 16,d1
+    or d1,d0
+    mov d0,(96,sp)                      /* diag[14] = (valid_mask<<16)|handle */
+
+    mov 912,d0
+    call stock_live_get,[],4
+    movhu d0,(100,sp)                   /* diag[15] low16 = live_get(912) */
+    mov 0xf6b1,d0
+    clr d1
+    mov 0,a0
+    call stock_prop_get,[d2,d3],12
+    movhu d0,(102,sp)                   /* diag[15] high16 = prop_get(0xf6b1) */
+
+    mov 128,d0
+    call stock_malloc,[],4
+    cmp 0,a0
+    beq sd_ret
+    mov a0,(36,sp)
+
+    mov sp,a1
+    add 40,a1
+    mov 16,d1
+sd_diag_cp:
+    mov (a1),d0
+    mov d0,(a0)
+    inc4 a1
+    inc4 a0
+    add -1,d1
+    bne sd_diag_cp
+
+    mov str_diag_path,a0
+    mov str_mode_w,a1
+    call stock_fopen,[],4
+    cmp 0,a0
+    beq sd_diag_free
+    mov a0,(32,sp)
+
+    mov (36,sp),a0
+    mov 1,d0
+    mov 64,d1
+    mov (32,sp),a1
+    call stock_fwrite,[d2,d3,a2,a3],24
+    mov (32,sp),a0
+    call stock_fclose,[d2,a2,a3],16
+
+sd_diag_free:
+    mov (36,sp),a0
+    call stock_free,[],4
+sd_ret:
+    ret [d2,d3,a2,a3],124
+.else
     beq sd_ret
     call stock_free,[],4
 sd_ret:
     ret [d2,d3,a2,a3],44
+.endif
 
 .balign 4
 get_color_slot:
@@ -809,17 +1141,12 @@ curve_done:
 wl_apply:
     mov (8,sp),a0
     movhu (16,a0),d0
-    mov 240,d1
+    mov 4080,d1
     and d0,d1
-    cmp 16,d1
-    beq wl_miss
-    cmp 32,d1
-    beq wl_miss
-    cmp 64,d1
-    beq wl_miss
-    and 3840,d0
-    cmp 256,d0
-    beq wl_miss
+    bne wl_miss
+    and 15,d0
+    cmp 1,d0
+    bhi wl_miss
 
     mov 48,d0
     call get_color_slot,[d2,d3,a2,a3],20

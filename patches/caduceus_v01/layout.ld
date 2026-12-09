@@ -14,6 +14,7 @@ SECTIONS {
     .wl_hook        0x604c58a0 : { *(.wl_hook) }
     .csel_hook      0x604fb880 : { *(.csel_hook) }
     .c11_jtbl       0x606280ac : { *(.c11_jtbl) }
+    .wl_fast_jtbl   0x60626b5c : { *(.wl_fast_jtbl) }
 
     /* 2. Free 0-xref FF gaps strictly inside Sec 1..3 (loaded BEFORE Sec 4..8!) */
     .split_tramp    0x601caa08 : { *(.split_tramp) }   /* Sec 1 gap A: max 72 B */
@@ -21,12 +22,12 @@ SECTIONS {
     .wl_tramp       0x60427c34 : { *(.wl_tramp) }      /* Sec 2 gap A: max 60 B */
     .wb_c11_tramp   0x60427e78 : { *(.wb_c11_tramp) }  /* Sec 2 gap B: max 88 B */
     .sd_trampoline  0x60427fb0 : { *(.sd_trampoline) } /* Sec 2 tail:  max 80 B */
-    .csel_tramp     0x6069b270 : { *(.csel_tramp) }    /* Sec 3 gap A: max 64 B */
+    .csel_tramp     0x6069b26c : { *(.csel_tramp) }    /* Sec 3 gap A: max 68 B (csel + wl_fast) */
     .mix_trampoline 0x6069b7bc : { *(.mix_trampoline) }/* Sec 3 tail:  max 68 B */
 
     /* 3. Sec 6 tail & Sec 8 tail (only entered when sec_loaded_mask == 0xff!) */
-    .wb_stub        0x610f1e58 : { *(.wb_stub) *(.cad_tables) } /* Sec 6 tail: max 424 B */
-    .cad_code       0x6115b020 : { *(.cad_code) *(.cad_fx) }    /* Sec 8 tail: max 2016 B */
+    .wb_stub        0x610f1e58 : { *(.wb_stub) *(.wl_fast_code) *(.cad_tables) } /* Sec 6 tail: max 424 B (< 0x610f2000 loaded!) */
+    .cad_code       0x6115b020 : { *(.cad_code) *(.cad_fx) }    /* Sec 8 tail: max 2016 B (< 0x6115b800 loaded!) */
 }
 
 /* Proven-writable, boot-zeroed uncached .bss state handle (u16) */
@@ -66,6 +67,7 @@ stock_malloc       = 0x60023459;
 stock_free         = 0x60023498;
 stock_fopen        = 0x60599595;
 stock_fclose       = 0x6059959e;
+stock_fwrite       = 0x60599615;
 stock_fread        = 0x60599715;
 stock_fseek        = 0x60599804;
 
@@ -75,6 +77,8 @@ wl_default_path    = 0x604c5d33;
 wl_after_grain     = 0x604c5d68;
 wl_dev_entry       = 0x604c4c84;
 wl_dev_post        = 0x604c4db4;
+wl_fast_bypass     = 0x604c4c03;
+wl_fast_return1    = 0x604c4c06;
 csel_mono_path     = 0x604fb918;
 csel_ret_32        = 0x604fb930;
 csel_next_case     = 0x604fb887;
