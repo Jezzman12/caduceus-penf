@@ -1,126 +1,105 @@
-# Installation & Usage Guide — Caduceus for Olympus PEN-F (`v0.6.1-dof`)
+# Install Guide — Caduceus for Olympus PEN-F (`v0.6.1-dof`)
 
-Complete step-by-step guide to building, flashing, using, customizing, and restoring **Caduceus PEN-F `v0.6.1-dof`** on the **Olympus PEN-F (firmware 3.1 / build 3101)**.
+Step-by-step guide to installing, using, customizing, and uninstalling **Caduceus PEN-F `v0.6.1-dof`** on the **Olympus PEN-F (firmware 3.1)**.
 
 > [!IMPORTANT]
-> - **For Olympus PEN-F ONLY** (based on official firmware **3.1 / build 3101**). Never flash this on any other Olympus / OM SYSTEM camera.
-> - **Always prepare a separate Stock 3.1 Rescue SD Card** before flashing.
-> - **Never power off the camera or remove the battery/SD card** while the firmware update LED is steady (solid). Wait until it starts blinking continuously (~2 Hz).
+> - **Olympus PEN-F (firmware 3.1) ONLY.** Never flash this on another camera body or firmware version.
+> - **Keep `restore/E1229999.BIN`** on your computer (or a separate rescue SD card) so you can return to official stock 3.1 any time.
+> - **Never power off or remove the battery/card** while the status LED is steady (solid). Wait until it blinks (~2 Hz).
 
 ---
 
-## 1. What You Need
+## 1. Check your camera & get Python (once)
 
-1. **Olympus PEN-F** camera (check current firmware in `Menu → Setup (Wrench) → Firmware` — recommended to be on official **3.1** first).
-2. **Fully charged battery** (100%).
-3. **An SD card** formatted inside the PEN-F (`Menu → Setup → Card Setup → Format`).
-4. **Official Olympus PEN-F 3.1 firmware** (`OLY_E_122_3101_0000_0000.BIN`, SHA-256 `77398610b379f80238117f31a6d5bbf65d608b49ec563666c64d84367e969f2c`) — not included in this repository for copyright reasons.
-5. **Computer (macOS / Linux / Windows)** with **Python 3.10+** and **`mn10300-elf` GNU Binutils** (only needed once to build `E1229999.BIN`).
+- **Camera:** Olympus **PEN-F** on official firmware **3.1** (*Menu › Setup (Wrench) › Firmware*), a **fully charged battery**, and an SD card formatted in the camera.
+- **Python 3.10+:**
+  - **Windows / macOS:** download from [python.org/downloads](https://www.python.org/downloads/).
+    - Windows: tick **Add python.exe to PATH** during install.
+    - macOS: afterwards run **`Install Certificates.command`** inside `Applications › Python 3.x`.
+  - **Linux:** `python3` is usually already installed (`sudo apt install python3` if needed).
 
 ---
 
-## 2. Build the Firmware Update File (`E1229999.BIN`)
+## 2. Download Caduceus PEN-F
 
-Clone this repository and place your official `OLY_E_122_3101_0000_0000.BIN` inside `stock_firmware/`:
+Go to [github.com/Jezzman12/caduceus-penf](https://github.com/Jezzman12/caduceus-penf), click **Code › Download ZIP**, and unzip it.
 
+*(There is no pre-built firmware `.BIN` to download — OM's licence requires building it locally on your computer in the next step.)*
+
+---
+
+## 3. Build (one double-click)
+
+In the unzipped folder, double-click the launcher for your system:
+
+- **Windows:** `Build Caduceus (Windows).bat`
+- **macOS:** `Build Caduceus (Mac).command` *(first time: right-click › **Open**, then **Open**)*
+- **Linux:** `build-caduceus-linux.sh`
+
+Or from a terminal:
 ```bash
-git clone https://github.com/Jezzman12/caduceus-penf.git
-cd caduceus-penf
-mkdir -p stock_firmware
-# Copy your official OLY_E_122_3101_0000_0000.BIN into stock_firmware/
+python3 caduceus.py
 ```
 
-Build the default 39-look `LOOKS.BIN`, assemble & patch the firmware, and run the 18-point verification suite:
+The builder automatically:
+1. Downloads official Olympus PEN-F 3.1 firmware (`OLY_E_122_3101_0000_0000.BIN`) from OM Digital Solutions' server and verifies its SHA-256.
+2. Applies the `v0.6.1-dof` patch and checks every output SHA-256.
+3. Creates `caduceus_v0.6.1-dof/` containing:
+   - `DCOLYMP/E1229999.BIN` — patched firmware (goes on SD card)
+   - `PENFMOD/LOOKS.BIN` — 39 built-in film looks (goes on SD card)
+   - `restore/E1229999.BIN` — original stock 3.1 firmware (keep on your computer)
+4. Offers to copy `DCOLYMP/` and `PENFMOD/` directly to your camera SD card.
 
+*(If you copy manually: place both `DCOLYMP/` and `PENFMOD/` at the root of the SD card next to `DCIM/`. Make sure `E1229999.BIN` is the only file inside `DCOLYMP/`, then safely eject.)*
+
+---
+
+## 4. Flash the camera
+
+1. Camera **OFF**, **fully charged battery**, insert the SD card.
+2. **Hold `OK`** and switch the camera **ON**. Keep holding `OK` until the rear LED lights up **solid (steady)**, then release `OK`.
+3. Wait **1–2 minutes** without touching the camera while the LED is steady.
+4. When the LED starts **blinking continuously (~2 Hz)**, switch the camera **OFF**.
+5. Put the SD card back in your computer and **delete `DCOLYMP/E1229999.BIN`** (keep `PENFMOD/LOOKS.BIN` on the card). Safely eject.
+
+---
+
+## 5. Shoot in Color Creator (`CRT`)
+
+Power on normally and turn the front Creative Dial to **`CRT`**:
+- **`Hue 0`:** Stock Color Creator pass-through.
+- **Colour Films (`01`–`29`):** Keep `Vivid ≠ −4` and turn `Hue` from `1` to `29` (`01:Velvia`, `02:Portra 400`, …).
+- **B&W Films (`B1`–`B0`):** Set `Vivid = −4` and turn `Hue` from `1` to `10` (`B1:Acros`, `B2:Tri-X 400`, …, `B0:Infrared BW`).
+- **EXIF Playback:** Press Playback (`▶`) › `INFO` to see the film simulation name saved with each shot.
+- **Focus Distance & DoF HUD:** Appears automatically on the PEN-F display while focusing.
+
+---
+
+## 6. Customize Your Own Film Simulations (LookPenF)
+
+No re-flash needed — swap `PENFMOD/LOOKS.BIN` any time:
+
+1. Open **[LookPenF](https://jezzman12.github.io/caduceus-penf/)** in your browser.
+2. Edit any of the 39 looks (or click **Open…** to edit your current `PENFMOD/LOOKS.BIN`), and preview on your own photo.
+3. Click **Export › LOOKS.BIN (PFCR v1) › Download**.
+4. Copy `LOOKS.BIN` into `PENFMOD/` on your SD card (replacing the old file), safely eject, and shoot!
+
+---
+
+## 7. Restore Official Stock 3.1 Firmware
+
+To uninstall Caduceus and return completely to stock 3.1:
+1. Copy `caduceus_v0.6.1-dof/restore/E1229999.BIN` to `DCOLYMP/E1229999.BIN` on your SD card (only file inside `DCOLYMP/`).
+2. Repeat **Step 4** (`OK` + Power ON → wait until LED blinks ~2 Hz → Power OFF → delete `DCOLYMP/E1229999.BIN`).
+
+---
+
+## For Developers: Building from Assembly Source
+
+If you want to modify the MN103 assembly (`patches/caduceus_crt/`):
 ```bash
-# 1. Generate default 39-look PENFMOD/LOOKS.BIN (PFCR v1)
 python3 tools/make_penf_crt_looks.py
-
-# 2. Build Caduceus PEN-F v0.6.1-dof firmware package
 python3 patches/caduceus_crt/build.py
-
-# 3. Verify all 18 safety & emulator checks (must print 18/18 PASS)
-python3 patches/caduceus_crt/verify.py
+python3 patches/caduceus_crt/verify.py   # must pass 18/18
 ```
-
-After a successful build, you will have:
-- `generated/caduceus_crt/caduceus_penf_v061_dof_main_only.pkg.bin` — Firmware update file (rename to `E1229999.BIN` on SD card)
-- `generated/caduceus_crt/card/PENFMOD/LOOKS.BIN` — Default 39-look film simulation pack (29 Colour + 10 B&W)
-
-*(Alternatively, you can download the ready-made `LOOKS.BIN` directly from [Releases](https://github.com/Jezzman12/caduceus-penf/releases/tag/v0.6.1-dof) or create your own in [LookPenF](https://jezzman12.github.io/caduceus-penf/).)*
-
----
-
-## 3. Prepare the SD Card
-
-On your computer, create the following exact folder structure at the **root** of the SD card:
-
-```text
-SD_CARD_ROOT/
-├── DCOLYMP/
-│   └── E1229999.BIN      <-- renamed from caduceus_penf_v061_dof_main_only.pkg.bin
-└── PENFMOD/
-    └── LOOKS.BIN         <-- from generated/caduceus_crt/card/PENFMOD/LOOKS.BIN (or LookPenF)
-```
-
-Checklist before ejecting:
-- `DCOLYMP/` must contain **only** `E1229999.BIN` (no other `.BIN` files inside `DCOLYMP/`).
-- `PENFMOD/LOOKS.BIN` must be at the root of the SD card (never inside `DCOLYMP/`).
-- On macOS, run `dot_clean /Volumes/<SD_CARD>` (optional, removes hidden `._*` AppleDouble files) and **Safely Eject** the card.
-
----
-
-## 4. Flash Firmware to the Olympus PEN-F
-
-1. Make sure the camera is **powered OFF** with a **fully charged battery**.
-2. Insert the prepared SD card into the PEN-F.
-3. **Press and hold the `OK` button**, then **turn the Power lever ON**.
-4. Keep holding `OK` for ~1–2 seconds until the **back LED lights up solid (steady)**, then release `OK`.
-5. **Wait patiently (approx. 1–2 minutes):**
-   - While the LED is **steady (not blinking)**, the camera is writing firmware. **DO NOT turn off the camera or touch the battery/SD card.**
-   - When the update finishes, the LED changes to a **continuous ~2 Hz blink**.
-6. Once the LED is blinking steadily (~2 Hz), **turn the Power lever OFF**.
-7. Remove the SD card, put it back in your computer, and **delete `DCOLYMP/E1229999.BIN`** (keep `PENFMOD/LOOKS.BIN` on the card!).
-8. Safely eject the card, put it back in the PEN-F, and power ON normally.
-
----
-
-## 5. How to Use on the Camera
-
-### Switching Between 39 Film Simulations (Color Creator / `CRT`)
-1. Turn the front **Creative Dial** to **`CRT`** (Color Creator).
-2. Press the **front lever / OK** to open the Color Creator wheel:
-   - **`Hue 0`:** Stock Color Creator pass-through (normal camera behaviour).
-   - **Colour Film Simulations (`01`–`29`):** Set **Vivid** to anything **other than `−4`** (e.g. `0`), then rotate the **Hue** dial from **`1` to `29`**. The bottom of the LCD shows the active film name (`01:Velvia`, `02:Portra 400`, etc.).
-   - **Monochrome (B&W) Film Simulations (`B1`–`B0`):** Set **Vivid = `−4`**, then rotate the **Hue** dial from **`1` to `10`**. The LCD displays `B1:Acros`, `B2:Tri-X 400`, …, `B0:Infrared BW`.
-3. Shoot normally!
-   - **White Balance:** Full manual WB (Daylight, Cloudy, Shade, Kelvin, A–B / G–M) remains unlocked in `CRT` mode.
-   - **EXIF Playback:** Press **Playback (`▶`) → `INFO`** to see the exact film simulation name saved with each photo.
-   - **Grain / Bloom / Halation / Clarity:** Applied in hardware during JPEG development (visible in captured JPEGs and Playback).
-
-### Focus Distance Bar & Depth of Field (DoF) HUD
-- When focusing with supported lenses, the live **Focus Distance Bar** and **Depth of Field (DoF) range** appear automatically on the PEN-F HUD.
-
----
-
-## 6. Creating & Swapping Custom Film Simulations (No Re-Flash Needed!)
-
-Once `v0.6.1-dof` is installed, you **never need to flash firmware again** to change or add film recipes:
-
-1. Open the **[LookPenF Web Editor](https://jezzman12.github.io/caduceus-penf/)** on your Mac, PC, tablet, or phone.
-2. Customize any of the **29 Colour** or **10 B&W** slots:
-   - Adjust **Base Curve**, **White Balance (`A–B / G–M ±7`)**, **3×3 Colour Mix**, **12-sector HSL (`±7`)**, **B&W RGB Channel Mixer**, **Split Toning**, **Film Grain (`Off / Fine / Film / Heavy`)**, and **Glow / Halo (Halation) / Clarity**.
-   - Click **Use your own photo…** to live-preview before/after directly on your own JPEG (everything stays locally in your browser).
-   - You can also click **Open…** to load and edit your existing `PENFMOD/LOOKS.BIN`.
-3. Click **Export → LOOKS.BIN (PFCR v1) → Download**.
-4. Copy the downloaded `LOOKS.BIN` to **`PENFMOD/LOOKS.BIN`** on your SD card (replacing the old file), safely eject, and shoot!
-
----
-
-## 7. Restoring Official Stock 3.1 Firmware
-
-To return your PEN-F completely to stock Olympus 3.1 firmware:
-
-1. Take your stock 3.1 firmware package (`OLY_E_122_3101_0000_0000.BIN` or your rescue SD card's `DCOLYMP/E1229999.BIN`).
-2. Place it as the only file in `DCOLYMP/E1229999.BIN` on the SD card.
-3. Repeat **Section 4 (Flash Firmware)**: hold `OK` + Power ON, wait until the steady LED starts blinking (~2 Hz), Power OFF, and delete `DCOLYMP/E1229999.BIN`.
+Requires GNU Binutils for `mn10300-elf` in `toolchains/mn10300/bin/` and official `OLY_E_122_3101_0000_0000.BIN` in `stock_firmware/`.
