@@ -1,0 +1,100 @@
+{
+  "schema": "caduceus-pack/1",
+  "id": "extras-1.0",
+  "name": "Extras",
+  "version": "1.0",
+  "kind": "extra",
+  "notes": "Single looks that don't belong to a pack. Memento: an instant-film look tuned on an E-P7.",
+  "slots": {
+    "COLOR1": 0
+  },
+  "looks": [
+    {
+      "name": "Memento",
+      "notes": "Polaroid, reworked on the camera: clarity instead of the soft glow, gentler whites, a different highlight tint.",
+      "kind": "colour",
+      "hue": [
+        1,
+        1,
+        0,
+        0,
+        0,
+        0,
+        -1,
+        -1,
+        0,
+        1,
+        2,
+        1
+      ],
+      "light": [
+        1,
+        1,
+        1,
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        1,
+        0,
+        0
+      ],
+      "sat": [
+        0,
+        0,
+        -1,
+        -1,
+        -1,
+        -1,
+        -2,
+        -2,
+        -1,
+        0,
+        -1,
+        0
+      ],
+      "grain": "fine",
+      "wb": {
+        "a_b": 1,
+        "g_m": 1
+      },
+      "effect": {
+        "type": "clarity",
+        "strength": 1
+      },
+      "vignette": 0,
+      "art_effect": "off",
+      "tone": {
+        "highlights": 2,
+        "shadows": -3,
+        "midtones": 0,
+        "blacks": -1,
+        "whites": -1
+      },
+      "advice": {
+        "tone": {
+          "highlights": 2,
+          "shadows": -3,
+          "midtones": 0
+        },
+        "contrast": 1
+      },
+      "split": {
+        "sh_color": 10,
+        "sh": 1,
+        "hl_color": 3,
+        "hl": 1
+      },
+      "matrix": [
+        8,
+        2,
+        4,
+        2,
+        4,
+        8
+      ]
+    }
+  ]
+}

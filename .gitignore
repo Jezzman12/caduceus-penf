@@ -10,3 +10,5 @@ OLY_*.BIN
 __pycache__/
 *.pyc
 .DS_Store
+webapp/node_modules/
+webapp/dist/
