@@ -4,6 +4,7 @@
 
 - **Web Editor (LookPenF):** **https://jezzman12.github.io/caduceus-penf/** — Create, live-preview on your own photos, import, and export `PENFMOD/LOOKS.BIN` directly in your browser.
 - **Latest Release:** **[`v0.6.1-dof`](https://github.com/Jezzman12/caduceus-penf/releases/tag/v0.6.1-dof)**
+- **Full Install & Usage Tutorial:** **[`docs/INSTALL.md`](docs/INSTALL.md)**
 
 Based on [Caduceus for the Olympus PEN E-P7](https://github.com/cakelesscoder/caduceus-ep7) by cakelesscoder, [Caduceus for OM-3](https://github.com/androidfanman/caduceus-om3) by androidfanman, and PEN-F 3.1 (build 3101) research from [fishcu/oly_fw_analysis](https://github.com/fishcu/oly_fw_analysis).
 
@@ -82,13 +83,39 @@ npm run build
 
 ---
 
-## Flashing & Restoring
+## Flashing, Usage & Restoring
 
-1. Format an SD card in the PEN-F, ensure a **fully charged battery**, and keep a separate stock 3.1 rescue SD card ready.
-2. Copy `caduceus_penf_v061_dof_main_only.pkg.bin` to `DCOLYMP/E1229999.BIN` (only file in `DCOLYMP/`) and `LOOKS.BIN` to `PENFMOD/LOOKS.BIN` at the SD card root. Safely eject.
-3. With the camera OFF, insert the card, **hold `OK` + switch Power ON** until the LED lights, then release `OK`.
-4. Wait until the steady LED changes to a **~2 Hz blink** (never power off while steady). Switch Power OFF and delete `DCOLYMP/E1229999.BIN` from the card.
-5. Power ON normally and turn the front dial to **CRT** (`Hue 1–29` for Colour, `Vivid −4` + `Hue 1–10` for B&W).
+See the complete step-by-step tutorial in **[`docs/INSTALL.md`](docs/INSTALL.md)**. Quick summary:
+
+### 1. Prepare the SD Card
+Format the SD card in the PEN-F, then copy the files to the **root** of the SD card:
+```text
+SD_CARD_ROOT/
+├── DCOLYMP/
+│   └── E1229999.BIN      (renamed from caduceus_penf_v061_dof_main_only.pkg.bin)
+└── PENFMOD/
+    └── LOOKS.BIN         (default 39 looks or exported from LookPenF)
+```
+> Keep `DCOLYMP/E1229999.BIN` as the **only** file inside `DCOLYMP/`. Never put `LOOKS.BIN` inside `DCOLYMP/`. Always keep a separate Stock 3.1 rescue SD card.
+
+### 2. Flash to the Olympus PEN-F
+1. Ensure a **fully charged battery** and camera **OFF**, then insert the SD card.
+2. **Hold `OK` + switch Power ON** until the back LED lights up **solid (steady)**, then release `OK`.
+3. **Wait 1–2 minutes** without touching the camera until the steady LED changes to a **continuous ~2 Hz blink**.
+4. Switch Power **OFF**, put the SD card back in your computer, and **delete `DCOLYMP/E1229999.BIN`** (leave `PENFMOD/LOOKS.BIN` on the card).
+5. Safely eject, reinsert the SD card, and power ON normally.
+
+### 3. How to Use on the Camera
+- Turn the front Creative Dial to **`CRT`** (Color Creator) and open the Color Creator wheel:
+  - **`Hue 0`:** Stock Color Creator pass-through.
+  - **`Hue 1–29` (`Vivid ≠ −4`):** 29 Colour film simulations (`01:Velvia` … `29:…`).
+  - **`Vivid = −4`, `Hue 1–10`:** 10 Monochrome (B&W) film simulations (`B1:Acros` … `B0:Infrared BW`).
+- **EXIF Playback:** Press `▶` (Playback) → `INFO` to view the saved film name for each photo.
+- **Focus Distance & DoF HUD:** Displays automatically on the PEN-F HUD while focusing.
+- **Swap Looks Any Time (No Re-Flash):** Edit looks in **[LookPenF](https://jezzman12.github.io/caduceus-penf/)**, download `LOOKS.BIN`, and replace `PENFMOD/LOOKS.BIN` on your SD card.
+
+### 4. Restore Stock 3.1 Firmware
+Place official Olympus PEN-F 3.1 firmware as `DCOLYMP/E1229999.BIN` on the SD card and repeat Step 2 above.
 
 ---
 
