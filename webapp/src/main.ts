@@ -1877,18 +1877,21 @@ function loadSetup() {
 }
 function aboutDialog() {
   const link = (href: string, text: string) => h('a', { href, target: '_blank', rel: 'noopener' }, text);
-  const row = (name: string, who: string, repo: string) => h('div', { class: 'ex-row' },
-    h('div', {}, h('b', {}, name), h('p', { class: 'help' }, `By ${who}. Install guides and bug reports are here.`)),
+  const row = (name: string, desc: string, repo: string) => h('div', { class: 'ex-row' },
+    h('div', {}, h('b', {}, name), h('p', { class: 'help' }, desc)),
     link(repo, 'Open repo'));
-  modal('About Caduceus PEN-F', h('div', { class: 'export' },
-    h('p', {}, 'Caduceus is unofficial, community-built firmware to extend camera capabilities and allow full creative direction over your gear. Not affiliated with OM Digital Solutions.'),
-    h('h3', {}, 'Supported cameras'),
-    row('Olympus PEN-F (PFCR v1)', 'Jezzman12', PENF_GH),
-    row('Olympus PEN E-P7 (upstream Control Panel)', 'cakelesscoder', GH),
-    row('OM SYSTEM OM-3', 'androidfanman', OM3_REPO),
-    h('p', { class: 'help' }, 'Never flash one body\'s firmware on another. ', link(`${GH}/blob/main/docs/BODIES.md`, 'See where other community ports stand'), '.'),
-    h('h3', {}, 'Credits & Licence'),
-    h('p', {}, 'Web Control Panel adapted under Apache-2.0 from ', link(GH, 'cakelesscoder/caduceus-ep7'), '. Inspired by ', link('https://www.reddit.com/user/fischgurke/', 'u/fischgurke'), '\'s PEN-F HSL firmware mod, and built on the PEN-F research in ', link('https://github.com/fishcu/oly_fw_analysis', 'fishcu/oly_fw_analysis'), '.')));
+  modal('About LookPenF — Caduceus for Pen F', h('div', { class: 'export' },
+    h('p', {}, 'LookPenF is the web film-simulation editor for Caduceus on the Olympus PEN-F (firmware 3.1 / build 3101). This project is an unofficial community port to the Olympus PEN-F, inspired by and built upon the work of the Olympus / OM SYSTEM modding community below. Not affiliated with OM Digital Solutions.'),
+    h('h3', {}, 'This Port (Olympus PEN-F)'),
+    row('Caduceus for Olympus PEN-F (PFCR v1)', 'By Jezzman12. Firmware port, 39-look CRT engine, Focus Distance / DoF HUD, and LookPenF editor.', PENF_GH),
+    h('h3', {}, 'Inspiration & Upstream Projects'),
+    row('Caduceus for Olympus PEN E-P7', 'By cakelesscoder (Apache-2.0). Upstream Caduceus architecture, 29 colour film recipes, one-click builder, and the Control Panel web app adapted into LookPenF.', GH),
+    row('Caduceus for OM SYSTEM OM-3', 'By androidfanman (Apache-2.0). Split-toning math, hardware film grain model, and before/after preview divider.', OM3_REPO),
+    row('Olympus E-M5 Mark II Firmware Mod', 'By yogihybo. Inspiration and reference for porting the Focus Distance Bar & Depth of Field (DoF) HUD, bottom CRT film label layout, and 10 B&W film lineup to the PEN-F.', 'https://github.com/yogihybo/Olympus-EM5ii-Firmware'),
+    row('oly_fw_analysis (PEN-F 3101 Research)', 'By fishcu. Foundational Olympus PEN-F firmware research, container format tools, and MN103 emulator harness.', 'https://github.com/fishcu/oly_fw_analysis'),
+    h('p', { class: 'help' }, 'Also inspired by ', link('https://www.reddit.com/user/fischgurke/', 'u/fischgurke'), '\'s original PEN-F HSL firmware mod, and Olympus container documentation by Altsoph & mx3. Never flash one camera body\'s firmware on another.'),
+    h('h3', {}, 'Licence'),
+    h('p', { class: 'help' }, 'Licensed under the Apache License 2.0. All LookPenF processing runs locally in your browser; nothing is uploaded.')));
 }
 function om3InstallDialog() {
   modal('Install Caduceus for OM-3', h('div', { class: 'export' },

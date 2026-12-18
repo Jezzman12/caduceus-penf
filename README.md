@@ -80,7 +80,16 @@ See **[docs/INSTALL.md](docs/INSTALL.md)** for troubleshooting and how to restor
 
 ---
 
-## License & Credits
+## Credits & License
+
+**Caduceus for Olympus PEN-F** is a community port to the Olympus PEN-F (firmware 3.1 / build 3101), inspired by and built upon the work of these open-source projects:
+
+- **[cakelesscoder/caduceus-ep7](https://github.com/cakelesscoder/caduceus-ep7)** *(Apache-2.0)* — Upstream Caduceus architecture, 29 colour film recipes, one-click builder workflow, and the web Control Panel adapted into **LookPenF**.
+- **[androidfanman/caduceus-om3](https://github.com/androidfanman/caduceus-om3)** *(Apache-2.0)* — Split-toning math, hardware film grain model, and Look Lab before/after preview divider.
+- **[yogihybo/Olympus-EM5ii-Firmware](https://github.com/yogihybo/Olympus-EM5ii-Firmware)** — Inspiration and reference for porting the **Focus Distance Bar & Depth of Field (DoF) HUD**, bottom CRT film label layout, and 10 B&W film lineup to the PEN-F.
+- **[fishcu/oly_fw_analysis](https://github.com/fishcu/oly_fw_analysis)** — Olympus PEN-F 3.1 (build 3101) firmware research, container format tools, and MN103 emulator harness.
+- **[u/fischgurke](https://www.reddit.com/user/fischgurke/)** — Original inspiration for Olympus PEN-F HSL firmware modification.
+- **Altsoph & mx3** ([CHDK forum thread 2471](https://chdk.setepontos.com/d/2471-olympus-emjustylus-series-fw-analysis)) — Public documentation of the Olympus firmware container format.
 
 Original contributions in this repository are licensed under the **Apache License 2.0** ([LICENSE](LICENSE); see [NOTICE](NOTICE) and [webapp/NOTICE](webapp/NOTICE)).
 Not affiliated with OM Digital Solutions. "Olympus", "PEN", and "OM SYSTEM" are trademarks of their respective owners.

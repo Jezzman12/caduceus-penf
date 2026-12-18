@@ -1,9 +1,12 @@
 Caduceus for Olympus PEN-F
-Based on Caduceus for the Olympus PEN E-P7 by cakelesscoder (https://github.com/cakelesscoder/caduceus-ep7), licensed under Apache-2.0.
-Split-toning formula and colour table (`st_k`) adapted from Caduceus for OM-3 by androidfanman (https://github.com/androidfanman/caduceus-om3), licensed under Apache-2.0.
+A community port to the Olympus PEN-F (firmware 3.1 / build 3101), inspired by and built upon:
+- Caduceus for the Olympus PEN E-P7 by cakelesscoder (https://github.com/cakelesscoder/caduceus-ep7), licensed under Apache-2.0.
+- Caduceus for OM-3 by androidfanman (https://github.com/androidfanman/caduceus-om3), licensed under Apache-2.0 (split-toning formula, colour table, grain model, and before/after divider).
+- Olympus-EM5ii-Firmware by yogihybo (https://github.com/yogihybo/Olympus-EM5ii-Firmware), inspiration and reference for the Focus Distance Bar & Depth of Field (DoF) HUD, CRT bottom label layout, and 10 B&W film lineup.
 
 This port also builds on public firmware research and tooling for Olympus PEN-F (build 3101) from:
 - fishcu/oly_fw_analysis (https://github.com/fishcu/oly_fw_analysis, GPL-3.0; used as reference/verification tooling only, not copied into Apache-2.0 patch sources)
+- u/fischgurke (https://www.reddit.com/user/fischgurke/), original inspiration for Olympus PEN-F HSL firmware mods
 - Altsoph & mx3 (CHDK forum thread 2471, Olympus container format documentation)
 
 Not affiliated with OM Digital Solutions. "Olympus", "PEN", and "OM SYSTEM" are trademarks of their respective owners.
